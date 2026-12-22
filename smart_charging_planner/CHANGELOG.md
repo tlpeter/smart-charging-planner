@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.40.1-dev
+
+- Released 0.40.0 on main. Dev continues as 0.40.1-dev; the documentation check stops at the stable release heading below. The release notes of earlier versions are now on dev too.
+
+## 0.40.0
+
+- Stable release of 0.39.1-dev through 0.39.16-dev (see the GitHub release v0.40.0).
+
 ## 0.39.16-dev
 
 - **The charger stays on when a car that takes no power runs out of time.** After 10 minutes without power, Ready Guard said "The car is not charging" but also stopped protecting the departure. In an expensive hour the charger was then turned off just before you had to leave, and the two tries to wake the car started over. Now, once the latest safe start has passed, the charger stays on, and "The car is not charging" is the message you get. (#70)
