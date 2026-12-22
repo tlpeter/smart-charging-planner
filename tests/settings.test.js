@@ -2389,6 +2389,30 @@ async function run() {
         await ok('POST', 'api/prices', { source: EZ, price_type: 'all_in', forecast_entity: 'sensor.stroom_prijzen_gecombineerd', forecast_price_type: 'all_in', forecast_margin: 0.02 });
       }
     });
+    await test('Y5c', 'Days after the known prices (#72): home only for an hour between two trips: the next trip leaves with what fits in that hour, not with the target', async () => {
+      world.soc = 80;
+      const EZ = { type: 'action', domain: 'energyzero', config_entry: 'ce_ez', name: 'EnergyZero' };
+      await ok('POST', 'api/prices', { source: EZ, price_type: 'all_in' });
+      try {
+        world.events = [
+          ev('Naar Werk', 'doel: 80', ADDR3, 3, 7, 8),
+          ev('Naar Thuis', 'doel: 80', 'Thuis', 3, 12, 13),
+          ev('Naar Werk', 'doel: 100', ADDR3, 3, 14, 15),
+        ];
+        const p = await settle();
+        const tl = p.next.timeline;
+        const back = tl.find((x) => x.type === 'back');
+        const leave = tl.filter((x) => x.type === 'leave')[1];
+        const hours = (leave.time - back.time) / 3600000;
+        assert(hours > 0 && hours < 3, `${hours} hours at home`);
+        const most = back.soc + (hours * 11 / CAR.capacity) * 100 + 1;
+        assert(leave.soc > back.soc && leave.soc < 99 && leave.soc <= most, `back ${back.soc}%, leaves ${leave.soc}%, at most ${most}%`);
+        return `${Math.round(hours * 60)} min at home: ${Math.round(back.soc)}% → ${Math.round(leave.soc)}%`;
+      } finally {
+        world.soc = 100;
+        await ok('POST', 'api/prices', { source: EZ, price_type: 'all_in', forecast_entity: 'sensor.stroom_prijzen_gecombineerd', forecast_price_type: 'all_in', forecast_margin: 0.02 });
+      }
+    });
     await test('Y6', 'My places: "Werk" and a company name ("Northwind Labs") are no address; Home offers to add "Werk" to My places; once saved, both Naar Werk trips show what they cost', async () => {
       const WORK = 'Industrieweg 10, 1112 AA Rivertown';
       world.places = { ...world.places, [WORK]: { lat: 51.80, lon: 2.20 } };

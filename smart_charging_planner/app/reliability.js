@@ -209,6 +209,10 @@ function evaluateReadyGuard(input = {}) {
     message = `The charger is on, but the car has taken no power for ${duration(noPowerMinutes)}. ${round(neededKwh)} kWh is still needed before the departure.${input.wakes ? ` The app tried to wake the car ${input.wakes === 1 ? 'once' : `${input.wakes} times`}.` : ''} Check the car, or start charging in the car's app.`;
     reason = 'Ready Guard: the car takes no power while it should charge';
     notCharging = true;
+    // The latest safe start has passed: keep the charger on. Without this the
+    // plan turned it off again in an expensive hour, so the car could not
+    // start any more, and the count of the wake tries started over.
+    protect = noBuffer || shortfallKwh > EPSILON_KWH;
   } else if (deadline <= now || shortfallKwh > EPSILON_KWH) {
     baseStatus = 'not_achievable';
     label = 'Target no longer achievable';

@@ -180,6 +180,22 @@ function history(hours, plan) {
     assert.ok(calls.length > 3 && rec.sensors.temp === 'sensor.hall_temp' && rec.drives.every((d) => d.temp === 21), `read again: ${calls.length}`);
     rec = await tl.refresh(vehicle, { call, entities: [], states: [], now: now + H });
     assert.ok(rec.drives.length === n && tl.model('car1').temp < 3, 'back to the outdoor sensor');
+    // A found sensor without a number for a while (#73): kept, only the new
+    // hours are read. A sensor with an indoor name is still replaced.
+    const auto = { ...vehicle, id: 'car3', temperature_entity: null };
+    const temps = (state) => [
+      { entity_id: 'sensor.garden_outdoor_temperature', state, attributes: { device_class: 'temperature', state_class: 'measurement', unit_of_measurement: '°C' } },
+      { entity_id: 'sensor.shed_ambient_temperature', state: '9', attributes: { device_class: 'temperature', state_class: 'measurement', unit_of_measurement: '°C' } },
+    ];
+    await tl.refresh(auto, { call, entities: [], states: temps('2'), now });
+    for (const state of ['unavailable', 'unknown']) {
+      calls.length = 0;
+      rec = await tl.refresh(auto, { call, entities: [], states: temps(state), now: now + H });
+      assert.ok(calls.length === 1 && rec.sensors.temp === 'sensor.garden_outdoor_temperature' && rec.drives.length === n, `${state}: ${calls.length} reads, ${rec.sensors.temp}`);
+    }
+    calls.length = 0;
+    rec = await tl.refresh(auto, { call, entities: [], states: temps('2').slice(1), now: now + H });
+    assert.ok(calls.length > 3 && rec.sensors.temp === 'sensor.shed_ambient_temperature', 'a removed sensor is replaced');
     // Off for the car: not refreshed.
     assert.equal(await tl.refresh({ ...vehicle, trip_log: false }, { call, entities: [], states: [], now }), null);
     // No odometer: says so, no statistics asked.

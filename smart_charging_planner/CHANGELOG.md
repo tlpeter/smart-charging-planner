@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.39.16-dev
+
+- **The charger stays on when a car that takes no power runs out of time.** After 10 minutes without power, Ready Guard said "The car is not charging" but also stopped protecting the departure. In an expensive hour the charger was then turned off just before you had to leave, and the two tries to wake the car started over. Now, once the latest safe start has passed, the charger stays on, and "The car is not charging" is the message you get. (#70)
+- **Trip log:** a found outside temperature sensor that has no value for a while (after a restart, or when the car's cloud is away) is kept. Before, the log dropped it and read the whole history again, and the learned cold was gone in the meantime. (#73)
+- **Looking ahead:** on days after the known prices, a car that is home only briefly between two trips now leaves with what can be charged in that time, not always with the full target. Only the estimate changed. (#72)
+- Security update of the `ws` library (8.23.0), used for the connection with Home Assistant. (#74)
+- Tests: the real Home Assistant Core check now runs on 2026.12.3 (and still on 2026.4.2, the oldest). (#69)
+
 ## 0.39.15-dev
 
 - Tests: the check for later days in Looking ahead now runs with prices for today and tomorrow only, so those days really have no known prices. No change for you. (#72)

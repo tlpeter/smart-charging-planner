@@ -710,7 +710,12 @@ function lookAhead({ dep, events, tz, now, states, vehicle, mode, soc, targetSoc
     let socLeave = null;
     if (level != null) {
       if (!expected || !expected.below_goal) socLeave = level;
-      else if (!expected.prices_known) socLeave = expected.soc_to;
+      else if (!expected.prices_known) {
+        // Not more than fits between coming home and leaving again.
+        const fits = Math.max(0, x.time - Math.max(now, back)) / 3600000 * powerKw;
+        const share = expected.needed_kwh > 0 && Number.isFinite(fits) ? Math.min(1, fits / expected.needed_kwh) : 1;
+        socLeave = Math.round((level + (expected.soc_to - level) * share) * 10) / 10;
+      }
       else {
         const share = expected.needed_kwh > 0 ? Math.min(1, expected.planned_kwh / expected.needed_kwh) : 1;
         socLeave = Math.round((level + (expected.soc_to - level) * share) * 10) / 10;
@@ -3832,13 +3837,14 @@ function refreshPlan(reason, { fresh = false, noControl = false } = {}) {
         await notifier.notify('rg_risk', 'Ready Guard: target at risk',
           `${rg.message} Departure is ${hmLocal(result.departure.time)}.`,
           { key: `ready:not-achievable:${result.departure.time}`, minGapMs: 6 * 3600000 });
+      } else if (rg && rg.not_charging && result.departure) {
+        // #70: its own message, so an earlier "plug in" does not hide it. Before
+        // "Ready Guard active": that would say it charges, and it does not.
+        await notifier.notify('car_not_charging', 'The car is not charging', `${rg.message} Departure is ${hmLocal(result.departure.time)}.`,
+          { key: `ready:nopower:${result.departure.time}`, minGapMs: 2 * 3600000 });
       } else if (rg && rg.protect && !result.boost) {
         await notifier.notify('rg_active', 'Ready Guard active', rg.message,
           { key: `ready:active:${result.departure.time}`, minGapMs: 6 * 3600000 });
-      } else if (rg && rg.not_charging && result.departure) {
-        // #70: its own message, so an earlier "plug in" does not hide it.
-        await notifier.notify('car_not_charging', 'The car is not charging', `${rg.message} Departure is ${hmLocal(result.departure.time)}.`,
-          { key: `ready:nopower:${result.departure.time}`, minGapMs: 2 * 3600000 });
       } else if (rg && rg.base_status === 'action_needed' && result.departure && !result.boost) {
         await notifier.notify('rg_needs_you', 'Ready Guard needs you', rg.message,
           { key: `ready:action:${result.departure.time}`, minGapMs: 6 * 3600000 });

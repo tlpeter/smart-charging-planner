@@ -72,6 +72,7 @@ function findOdometer(vehicle, entities, states) {
 const OUTDOOR = /outside|outdoor|exterior|buiten/;
 const AMBIENT = /ambient|omgeving/;
 const INDOOR = /indoor|inside|interior|binnen|room|kamer|living|hall|gang|bedroom|kitchen|keuken|bath|badkamer|zolder|attic|kelder|basement|garage|cabin|heater|heatbooster|radiator|boiler|floor|vloer|battery|accu|cpu|water/;
+const CAR_INSIDE = /inside|interior|cabin|battery|accu/;
 function outdoorScore(text) {
   if (INDOOR.test(text)) return 0;
   return OUTDOOR.test(text) ? 2 : AMBIENT.test(text) ? 1 : 0;
@@ -84,7 +85,7 @@ function findTemperature(vehicle, entities, states) {
   const carTemps = onCar.filter((e) => {
     const s = byId.get(e.entity_id);
     // On the car, "inside"/"cabin"/"battery" is not the outside; the rest of the indoor words do not apply.
-    return isTemp(s) && !/inside|interior|cabin|battery|accu/.test(words(e.entity_id, s.attributes.friendly_name, e.original_name))
+    return isTemp(s) && !CAR_INSIDE.test(words(e.entity_id, s.attributes.friendly_name, e.original_name))
       && /outside|outdoor|exterior|ambient|buiten/.test(words(e.entity_id, s.attributes.friendly_name, e.original_name));
   });
   const live = carTemps.find((e) => num(byId.get(e.entity_id)) != null);
@@ -95,6 +96,18 @@ function findTemperature(vehicle, entities, states) {
   others.sort((a, b) => b.n - a.n || a.s.entity_id.localeCompare(b.s.entity_id));
   if (others.length) return others[0].s.entity_id;
   return carTemps.length ? carTemps[0].entity_id : null;
+}
+
+// Is this found temperature sensor still a good one, only without a number
+// right now (Home Assistant just started, the car's cloud is away)? Then the
+// log keeps it: another sensor means reading the whole history again.
+function onlyAway(id, vehicle, entities, states) {
+  const s = (states || []).find((x) => x.entity_id === id);
+  const e = (entities || []).find((x) => x.entity_id === id);
+  if ((!s && !e) || (e && e.disabled_by) || num(s) != null) return false;
+  const text = words(id, s && s.attributes && s.attributes.friendly_name, e && e.original_name);
+  if (e && vehicle.device_id && e.device_id === vehicle.device_id) return !CAR_INSIDE.test(text) && (OUTDOOR.test(text) || AMBIENT.test(text));
+  return outdoorScore(text) > 0;
 }
 
 // The sensors the log uses for a car: chosen in Settings, else found.
@@ -212,6 +225,8 @@ async function refresh(vehicle, { call, entities, states, now = Date.now(), log 
   const ids = sensorsFor(vehicle, entities, states);
   const c = load();
   let rec = c.cars[vehicle.id];
+  const before = rec && rec.sensors ? rec.sensors.temp : null;
+  if (!vehicle.temperature_entity && before && before !== ids.temp && onlyAway(before, vehicle, entities, states)) ids.temp = before;
   // Other sensors than before: start again (the drives would not compare).
   // Also for another temperature sensor (#73): every drive gets the new
   // temperature, read again from the history.
