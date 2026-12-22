@@ -17,6 +17,10 @@
       <button class="tab" data-tab="history">Activity</button>
       <button class="tab" data-tab="settings">⚙ Settings</button>
     </nav>
+    <div class="settings-search" id="settings-search" hidden>
+      <input type="search" id="search-input" placeholder="Search settings, for example &quot;calendar&quot; or &quot;agenda&quot;" aria-label="Search settings" autocomplete="off" enterkeyhint="search">
+      <div class="search-results" id="search-results" role="listbox" hidden></div>
+    </div>
     <nav class="charger-bar" id="charger-bar" hidden></nav>
     <nav class="subtabs" id="history-nav" hidden>
       <button class="subtab" data-sub="savings">Savings</button>
@@ -186,11 +190,16 @@
           <div class="field"><label>Calendar</label><select name="cal_entity"></select></div>
           <div class="field"><label>Which events are trips?</label>
             <select name="cal_match">
-              <option value="target">Events with a target in the description, such as "target: 80"</option>
+              <option value="target">Events with a target, such as "doel: 80" or "goal: 80"</option>
               <option value="keyword">Events that contain a keyword</option>
               <option value="all">Every event with a time</option>
             </select></div>
-          <div class="field" id="cal-keyword-field"><label>Keyword</label><input name="cal_keyword" maxlength="40"></div>
+          <div class="field" id="cal-keyword-field"><label>Keywords</label><input name="cal_keyword" maxlength="300" placeholder="for example: EV, trip">
+            <p class="muted small">An event with one of these words in its title or description is a trip. Put a comma between words.</p></div>
+          <div class="field" id="cal-place-field"><label class="check"><input type="checkbox" name="cal_require_place"> Only events with a place</label>
+            <p class="muted small">An event without a location is not a trip, such as a reminder. A place in the title that the app knows (My places, a zone, "To Work"), a trip home, or a target or "precondition:" in the event still counts.</p></div>
+          <div class="field"><label>Skip events with these words</label><input name="cal_skip_keyword" maxlength="300" placeholder="for example: reminder, birthday">
+            <p class="muted small">An event with one of these words in its title or description is never a trip. Put a comma between words; leave empty to skip nothing.</p></div>
           <div class="two">
             <div class="field"><label>Be ready this many minutes before the event</label><input name="cal_buffer" type="number" min="0" max="240" step="5"></div>
             <div class="field"><label>Battery level when the event has no target (%)</label><input name="cal_soc" type="number" min="10" max="100" step="1"></div>
@@ -202,7 +211,7 @@
               <option value="nl">Nederlands ("Naar Werk", "doel: 80")</option>
             </select></div>
           <p class="muted small" id="cal-language-note"></p>
-          <p class="muted small">The app reads English and Dutch, also mixed in one calendar. A target in the event ("target: 80", "doel: 80" or "85%") is used for that trip. "precondition: yes" (or "precondition: ja") is read and shown, but not used yet. With more than one car, "car: EV6" (or "auto: EV6") says which car the trip is for; a trip without it is for every car. All words are in the Documentation tab.</p>
+          <p class="muted small">The app reads English and Dutch, also mixed in one calendar. A target in the event ("doel: 80", "goal: 80" or "target: 80") is used for that trip; with "Events with a target" only these make an event a trip. "precondition: yes" (or "precondition: ja") is read and shown, but not used yet. With more than one car, "car: EV6" (or "auto: EV6") says which car the trip is for; a trip without it is for every car. All words are in the Documentation tab.</p>
           <div class="buttons"><button class="primary" type="submit">Save departures</button></div>
           <div class="error form-error" hidden></div>
         </div>
@@ -234,10 +243,18 @@
           <label class="check"><input type="checkbox" name="car_limit_off"> Don't change the car's charge limit (only if your own automation does that)</label>
           <label class="check"><input type="checkbox" name="car_limit_restart"> <strong>Restart the car when it takes no power</strong></label>
           <p class="muted small">Some cars (for example Renault) end charging at their own limit and do not start again when the limit is raised later: the charger is on, but the car asks for no power. With this on, the app sets the car's limit one step lower and back when it wants to charge and no power flows for 2 minutes, which starts the car again. At most once every 30 minutes; shown under Why? on Home and in the log.</p>
+          <label class="check"><input type="checkbox" name="car_wake"> <strong>Wake the car when it takes no power</strong></label>
+          <p class="muted small">A car that sleeps (for example Renault) may not see a new charge limit and asks for no power, although the charger is on. With this on, the app presses the car's own "Start charge" button when it wants to charge and no power flows for 2 minutes. One more try after 15 minutes, then Ready Guard tells you on your phone. On by default for a Renault; only for a car with such a button. <span id="car-wake-now"></span></p>
           <label class="check" style="margin-top:14px"><input type="checkbox" name="trip_topup_enabled"> <strong>Ask to charge more when a trip needs it</strong></label>
           <p class="muted small">When the next trip in the calendar (with all its places in a row) costs more than your target leaves room for, the app asks on your phone: "Charge to 95% for this trip?", with Yes and No buttons (Home Assistant phone app; turn on "A trip needs more charge" under Settings › Notifications). You can also answer on Home. Only Yes raises the target, and only for that trip. No answer: the target stays.</p>
           <div class="sub" data-when="trip_topup_enabled">
             <div class="field"><label>Be back home with at least (%)</label><input name="trip_topup_reserve" type="number" min="0" max="50" step="1"></div>
+          </div>
+          <label class="check" style="margin-top:14px"><input type="checkbox" name="route_notify_enabled"> <strong>Send the route to my phone before a trip</strong></label>
+          <p class="muted small">Before a trip in the calendar that has a location, the app sends one notification. A tap opens the route in Google Maps; a car with Google built-in (for example openR Link) can get it from there with "Send to car", when the car and the phone use the same Google account. Not for a trip home. Only a message: nothing is sent to the car. Turn on "Route to the next trip" under Settings › Notifications for the phones that should get it.</p>
+          <div class="sub" data-when="route_notify_enabled">
+            <div class="field"><label>Minutes before the trip leaves (5–120)</label><input name="route_notify_minutes" type="number" min="5" max="120" step="5"></div>
+            <p class="muted small" id="route-next"></p>
           </div>
           <div class="field" style="margin-top:14px"><label>Default minimum for the quick choices on Home (20–45 %)</label>
             <input name="min_choice" type="number" min="20" max="45" step="5"></div>
@@ -575,6 +592,9 @@
             <div class="field"><label>Safety margin per kWh</label>
               <input name="forecast_margin" type="number" step="0.005" min="0" max="0.5" value="0.02"></div>
             <p class="muted small">Added to every forecast price, so the app only waits when the forecast is clearly cheaper. 0 = trust the forecast fully.</p>
+            <div class="field"><label>Not used when older than (hours)</label>
+              <input name="forecast_max_age" type="number" step="1" min="6" max="168" value="48"></div>
+            <p class="muted small">A forecast that was not updated for this long is not used, so an old forecast never makes the app wait. Test shows when the sensor was last updated and how far it reaches.</p>
           </div>
           <div class="buttons">
             <button class="secondary" type="button" id="prices-test-fc">Test</button>

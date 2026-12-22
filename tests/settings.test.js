@@ -125,11 +125,14 @@ async function startApp(options = {}) {
       SCP_OCM_URL: `http://127.0.0.1:${REST_PORT}/ocm/poi`,
       SCP_OCM_GAP_MS: '50',
       SCP_PRECONDITION_MS: '500',
+      SCP_ROUTE_MS: '500',
       SCP_WEATHER_KEEP_MS: '200',
       SCP_TRIPLOG_DELAY_MS: '300',
       SCP_TRIPLOG_MS: '1000',
       SCP_CALENDAR_WAIT_MS: '100',
       SCP_RESTART_AFTER_MS: '1500',
+      SCP_WAKE_AFTER_MS: '1500',
+      SCP_WAKE_RETRY_MS: '1500',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -452,6 +455,48 @@ async function run() {
       await ok('POST', 'api/prices', { source: ez, price_type: 'all_in' });
     }
   });
+  await test('E12c', 'Forecast freshness and schema (#27): an old forecast is not used and Test says why; the maximum age is a setting; a fresh one is used; a sensor without a list is an error', async () => {
+    const combined = world.combined;
+    const begin = Math.floor(Date.now() / H) * H - 6 * H;
+    world.combined = () => Array.from({ length: 96 }, (_, i) => ({ time: begin + i * H, price: 0.2, source: i < 24 ? 'actual' : 'forecast' }));
+    const body = (o = {}) => ({
+      source: { id: 'attr:sensor.stroom_prijzen_gecombineerd', type: 'attribute', entity_id: 'sensor.stroom_prijzen_gecombineerd' },
+      price_type: 'all_in', forecast_entity: 'sensor.stroom_prijzen_gecombineerd', forecast_price_type: 'all_in', forecast_margin: 0.02, ...o,
+    });
+    try {
+      await refused('POST', 'api/prices', body({ forecast_max_age: 2 }), 'maximum age');
+      await refused('POST', 'api/prices', body({ forecast_max_age: 200 }), 'maximum age');
+      await ok('POST', 'api/prices', body());
+      const saved = await ok('GET', 'api/prices');
+      assert(saved.prices.forecast.max_age_hours === 48, JSON.stringify(saved.prices.forecast));
+      // Old: generated 60 hours ago.
+      world.combinedGenerated = new Date(Date.now() - 60 * H).toISOString();
+      let p = await plan();
+      assert(p.forecast && p.forecast.count === 0 && p.forecast.stale === true, 'old forecast used: ' + JSON.stringify(p.forecast));
+      assert(p.price_warnings.some((w) => /forecast is old/.test(w)), JSON.stringify(p.price_warnings));
+      const t = await ok('POST', 'api/prices/test', body());
+      assert(t.forecast.check && t.forecast.check.stale === true && t.forecast.check.updated_from === 'generated_at' && t.forecast.check.entries === 96, JSON.stringify(t.forecast.check));
+      assert(t.forecast.check.until === begin + 96 * H, 'reach: ' + JSON.stringify(t.forecast.check));
+      // A longer maximum age: used again.
+      await ok('POST', 'api/prices', body({ forecast_max_age: 72 }));
+      p = await plan();
+      assert(p.forecast && p.forecast.count > 0 && !p.forecast.stale, 'with 72 hours: ' + JSON.stringify(p.forecast));
+      // Fresh (the sensor's own update time): used.
+      world.combinedGenerated = undefined;
+      await ok('POST', 'api/prices', body());
+      p = await plan();
+      assert(p.forecast && p.forecast.count > 0 && !p.forecast.stale, 'fresh: ' + JSON.stringify(p.forecast));
+      // No list of prices: an error, not an empty forecast.
+      world.combined = () => 'not a list';
+      const bad = await ok('POST', 'api/prices/test', { source: ez, price_type: 'all_in', forecast_entity: 'sensor.stroom_prijzen_gecombineerd', forecast_price_type: 'all_in' });
+      assert(bad.forecast && /no list of prices/.test(bad.forecast.error || ''), JSON.stringify(bad.forecast));
+      return 'old forecast not used (60 h > 48 h), used with 72 h; Test shows the update time and reach';
+    } finally {
+      world.combined = combined;
+      world.combinedGenerated = undefined;
+      await ok('POST', 'api/prices', { source: ez, price_type: 'all_in' });
+    }
+  });
   await test('E13', 'A genuinely missing price source remains an error', async () => {
     try {
       await ok('POST', 'api/prices', { source: { type: 'attribute', entity_id: 'sensor.missing_prices' }, price_type: 'all_in' });
@@ -554,6 +599,38 @@ async function run() {
     const p = await plan();
     world.events = [];
     assert(p.departure.source === 'calendar' && p.departure.time === at(1, 11, 0) && p.departure.soc === 75, `departure ${JSON.stringify(p.departure)}`);
+  });
+
+  await test('F8d', 'Calendar (#67): a reminder without a place is not a trip with "Only events with a place"; the skip word; the keywords are whole words, more with a comma', async () => {
+    world.events = [
+      { summary: 'Submit meter reading', start: isoLocal(at(1, 9, 0), tz), end: isoLocal(at(1, 9, 30), tz) },
+      { summary: 'Dentist', location: 'Main Street 1, Rivertown', start: isoLocal(at(1, 11, 0), tz), end: isoLocal(at(1, 12, 0), tz) },
+    ];
+    const cal = (o) => depBody({ schedule_enabled: false, calendar: { enabled: true, entity: 'calendar.auto', match: 'all', buffer_minutes: 0, soc: 75, ...o } });
+    try {
+      await ok('POST', 'api/departures', cal({}));
+      let p = await plan();
+      assert(p.departure && p.departure.time === at(1, 9, 0), `off by default: ${JSON.stringify(p.departure)}`);
+      await ok('POST', 'api/departures', cal({ require_place: true }));
+      const dep = await ok('GET', 'api/departures');
+      assert(dep.departures.calendar.require_place === true && dep.departures.calendar.skip_keyword === '', JSON.stringify(dep.departures.calendar));
+      p = await plan();
+      assert(p.departure && p.departure.time === at(1, 11, 0), `place: ${JSON.stringify(p.departure)}`);
+      await ok('POST', 'api/departures', cal({ skip_keyword: 'dentist' }));
+      p = await plan();
+      assert(p.departure && p.departure.time === at(1, 9, 0), `skip word: ${JSON.stringify(p.departure)}`);
+      await ok('POST', 'api/departures', cal({ match: 'keyword', keyword: 'EV' }));
+      world.events = [{ summary: 'Bring back the leveller', start: isoLocal(at(1, 9, 0), tz), end: isoLocal(at(1, 9, 30), tz) }];
+      p = await plan();
+      assert(!p.departure, `keyword inside a word: ${JSON.stringify(p.departure)}`);
+      // More keywords, with a comma between them (saved tidy: "EV, trip").
+      await ok('POST', 'api/departures', cal({ match: 'keyword', keyword: ' EV ,trip,, ' }));
+      const saved = await ok('GET', 'api/departures');
+      assert(saved.departures.calendar.keyword === 'EV, trip', JSON.stringify(saved.departures.calendar.keyword));
+      world.events.push({ summary: 'Trip to Exempelstad', start: isoLocal(at(1, 10, 0), tz), end: isoLocal(at(1, 11, 0), tz) });
+      p = await plan();
+      assert(p.departure && p.departure.time === at(1, 10, 0), `second keyword: ${JSON.stringify(p.departure)}`);
+    } finally { world.events = []; }
   });
 
   await test('F8b', 'A calendar outage keeps the last confirmed departure, including after app restart', async () => {
@@ -945,7 +1022,7 @@ async function run() {
     world.carAsleep = true;
     const n0 = world.calls.length;
     try {
-      await ok('POST', 'api/control/settings', rules({ car_limit_restart: true }));
+      await ok('POST', 'api/control/settings', rules({ car_limit_restart: true, car_wake: false }));
       await ok('POST', 'api/boost', { mode: 'soc', value: 100 });
       await sleep(800);
       assert(world.enabledNoPower && !world.charging, `enabled ${world.enabledNoPower}, charging ${world.charging}`);
@@ -968,7 +1045,77 @@ async function run() {
       world.carAsleep = false;
       world.enabledNoPower = false;
       await ok('DELETE', 'api/boost');
-      await ok('POST', 'api/control/settings', rules());
+      await ok('POST', 'api/control/settings', rules({ car_wake: 'auto' }));
+      await plan();
+    }
+  });
+  await test('J6d', 'Wake the car (#70): the car sleeps and ignores a new limit, the charger is on and ready; the app presses the car\'s Start charge button and it charges. On by default for a Renault; at most one retry', async () => {
+    if (!CH.text.ready) return 'not for this charger in the fake';
+    const renault = (process.env.SCP_PROFILE || 'renault_easee') === 'renault_easee';
+    let c = await ok('GET', 'api/control');
+    assert(c.car_wake && c.car_wake.button === 'button.test_car_start_charge', JSON.stringify(c.car_wake));
+    assert(c.car_wake.on === renault, `default for ${process.env.SCP_PROFILE || 'renault_easee'}: ${JSON.stringify(c.car_wake)}`);
+    world.charging = false;
+    world.carAsleep = true;
+    world.deepSleep = true;
+    world.startPresses = 0;
+    const n0 = world.calls.length;
+    try {
+      if (!renault) await ok('POST', 'api/control/settings', rules({ car_wake: true }));
+      await ok('POST', 'api/boost', { mode: 'soc', value: 100 });
+      await sleep(800);
+      assert(world.enabledNoPower && !world.charging, `enabled ${world.enabledNoPower}, charging ${world.charging}`);
+      await plan();
+      await sleep(1800);
+      await plan();
+      await sleep(800);
+      const presses = callsSince(n0).filter((c) => c.domain === 'button' && c.service === 'press' && ((c.target && c.target.entity_id) || (c.data && c.data.entity_id)) === 'button.test_car_start_charge');
+      assert(presses.length === 1, `presses ${presses.length}`);
+      assert(world.charging === true, 'the car did not start');
+      const p = await plan();
+      assert(!(p.reliability && p.reliability.not_charging), JSON.stringify(p.reliability && p.reliability.label));
+      return 'pressed once, charging';
+    } finally {
+      world.carAsleep = false;
+      world.deepSleep = false;
+      world.enabledNoPower = false;
+      await ok('DELETE', 'api/boost');
+      await plan();
+    }
+  });
+  await test('J6e', 'Wake the car (#70): a car that stays asleep is pressed twice (one retry), not more; turned off: never pressed', async () => {
+    if (!CH.text.ready) return 'not for this charger in the fake';
+    world.charging = false;
+    world.carAsleep = true;
+    world.deepSleep = true;
+    world.startIgnored = true;
+    const n0 = world.calls.length;
+    const presses = () => callsSince(n0).filter((c) => c.domain === 'button' && c.service === 'press' && ((c.target && c.target.entity_id) || (c.data && c.data.entity_id)) === 'button.test_car_start_charge').length;
+    try {
+      await ok('POST', 'api/control/settings', rules({ car_wake: true }));
+      await ok('POST', 'api/boost', { mode: 'soc', value: 100 });
+      for (let i = 0; i < 6; i++) { await sleep(1000); await plan(); }
+      await sleep(800);
+      assert(presses() === 2, `presses ${presses()}`);
+      assert(!world.charging, 'charging');
+      // Off: no press.
+      await ok('DELETE', 'api/boost');
+      await plan();
+      await ok('POST', 'api/control/settings', rules({ car_wake: false }));
+      const c = await ok('GET', 'api/control');
+      assert(c.car_wake.on === false && c.rules.car_wake === false, JSON.stringify(c.car_wake));
+      const n1 = world.calls.length;
+      await ok('POST', 'api/boost', { mode: 'soc', value: 100 });
+      for (let i = 0; i < 3; i++) { await sleep(1000); await plan(); }
+      assert(!callsSince(n1).some((x) => x.domain === 'button' && ((x.target && x.target.entity_id) || (x.data && x.data.entity_id)) === 'button.test_car_start_charge'), 'pressed while off');
+      return 'two presses, then Ready Guard; off: none';
+    } finally {
+      world.carAsleep = false;
+      world.deepSleep = false;
+      world.startIgnored = false;
+      world.enabledNoPower = false;
+      await ok('DELETE', 'api/boost');
+      await ok('POST', 'api/control/settings', rules({ car_wake: 'auto' }));
       await plan();
     }
   });
@@ -2126,6 +2273,9 @@ async function run() {
         await ok('POST', 'api/vehicles', vehicleBody({ consumption_kwh_100km: 18 }));
         const m = (await settle()).next;
         assert(!m.trip.cold && Math.abs(m.trip.pct - 120 * (18 / 100 / CAR.capacity) * 100 * 1.1) < 0.2, JSON.stringify(m.trip));
+        // The departure row in Looking ahead shows the cold too (#73).
+        const row = n.timeline.find((x) => x.type === 'leave');
+        assert(row && row.trip && row.trip.cold && row.trip.cold.temp === 3, JSON.stringify(row && row.trip));
         return `3 °C: ${n.trip.pct}% instead of ${m.trip.pct}%`;
       } finally {
         world.weatherTemp = 10;
@@ -2209,6 +2359,59 @@ async function run() {
       assert(p.prices[p.prices.length - 1].end > p.departure.time, 'the chart stops at the departure');
       world.soc = 100;
       return kinds;
+    });
+    await test('Y5b', 'Days after the known prices (#72): after a trip the car is expected to charge to the target again ("to 80%, prices not known yet"), so the next day leaves at 80%, not at the level it came back with', async () => {
+      world.soc = 80;
+      // Prices only for today and tomorrow (no price forecast); these trips are later.
+      const EZ = { type: 'action', domain: 'energyzero', config_entry: 'ce_ez', name: 'EnergyZero' };
+      await ok('POST', 'api/prices', { source: EZ, price_type: 'all_in' });
+      try {
+      world.events = [
+        ev('Naar Werk', 'doel: 80', ADDR3, 2, 7, 8),
+        ev('Naar Thuis', 'doel: 80', 'Thuis', 2, 16, 17),
+        ev('Naar Werk', 'doel: 80', ADDR3, 3, 7, 8),
+        ev('Naar Thuis', 'doel: 80', 'Thuis', 3, 16, 17),
+        ev('Naar Werk', 'doel: 80', ADDR3, 4, 7, 8),
+      ];
+      const p = await settle();
+      const tl = p.next.timeline;
+      const leaves = tl.filter((x) => x.type === 'leave');
+      const backs = tl.filter((x) => x.type === 'back');
+      const unknown = tl.filter((x) => x.type === 'charge' && x.expected && x.unknown_prices);
+      assert(leaves.length === 3 && backs.length >= 2 && backs[0].soc < 70, JSON.stringify(tl.map((x) => [x.type, x.soc ?? x.soc_to])));
+      assert(unknown.length >= 2 && unknown.every((x) => x.soc_to === 80), JSON.stringify(unknown));
+      // Each later day starts at the target again, so it comes back with the same level.
+      assert(leaves.slice(1).every((x) => Math.abs(x.soc - 80) < 0.5), JSON.stringify(leaves.map((x) => x.soc)));
+      assert(Math.abs(backs[1].soc - backs[0].soc) < 0.5, JSON.stringify(backs.map((x) => x.soc)));
+      return `leave ${leaves.map((x) => Math.round(x.soc)).join(' / ')}% · back ${backs.map((x) => Math.round(x.soc)).join(' / ')}%`;
+      } finally {
+        world.soc = 100;
+        await ok('POST', 'api/prices', { source: EZ, price_type: 'all_in', forecast_entity: 'sensor.stroom_prijzen_gecombineerd', forecast_price_type: 'all_in', forecast_margin: 0.02 });
+      }
+    });
+    await test('Y5c', 'Days after the known prices (#72): home only for an hour between two trips: the next trip leaves with what fits in that hour, not with the target', async () => {
+      world.soc = 80;
+      const EZ = { type: 'action', domain: 'energyzero', config_entry: 'ce_ez', name: 'EnergyZero' };
+      await ok('POST', 'api/prices', { source: EZ, price_type: 'all_in' });
+      try {
+        world.events = [
+          ev('Naar Werk', 'doel: 80', ADDR3, 3, 7, 8),
+          ev('Naar Thuis', 'doel: 80', 'Thuis', 3, 12, 13),
+          ev('Naar Werk', 'doel: 100', ADDR3, 3, 14, 15),
+        ];
+        const p = await settle();
+        const tl = p.next.timeline;
+        const back = tl.find((x) => x.type === 'back');
+        const leave = tl.filter((x) => x.type === 'leave')[1];
+        const hours = (leave.time - back.time) / 3600000;
+        assert(hours > 0 && hours < 3, `${hours} hours at home`);
+        const most = back.soc + (hours * 11 / CAR.capacity) * 100 + 1;
+        assert(leave.soc > back.soc && leave.soc < 99 && leave.soc <= most, `back ${back.soc}%, leaves ${leave.soc}%, at most ${most}%`);
+        return `${Math.round(hours * 60)} min at home: ${Math.round(back.soc)}% → ${Math.round(leave.soc)}%`;
+      } finally {
+        world.soc = 100;
+        await ok('POST', 'api/prices', { source: EZ, price_type: 'all_in', forecast_entity: 'sensor.stroom_prijzen_gecombineerd', forecast_price_type: 'all_in', forecast_margin: 0.02 });
+      }
     });
     await test('Y6', 'My places: "Werk" and a company name ("Northwind Labs") are no address; Home offers to add "Werk" to My places; once saved, both Naar Werk trips show what they cost', async () => {
       const WORK = 'Industrieweg 10, 1112 AA Rivertown';
@@ -2978,6 +3181,49 @@ async function run() {
       await api('DELETE', 'api/departures/override');
       await ok('POST', 'api/precondition', { vehicle_id: car.id, enabled: false, entity_id: BTN });
       return `schedule ${dayKey} ${hhmm}: one press with the tick, none without; one-off: one press`;
+    });
+    await test('Y23b', 'Route to the next trip (#66): off by default; on, a calendar trip with a location in 20 minutes gives one notification; a tap on the phone opens Google Maps with the route, another notify action gets the link in the text; a trip without a location and a trip home get none; only a message', async () => {
+      const LOC = 'Market 1, 1234 AB Rivertown';
+      const URL = `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(LOC)}&travelmode=driving`;
+      const routeNotes = (n) => callsSince(n).filter((c) => c.domain === 'notify' && String(c.data && c.data.title).startsWith('Route:'));
+      // The calendar on again (Y23 left only the weekly schedule on).
+      await ok('POST', 'api/departures', depBody({ schedule_enabled: false, calendar: { enabled: true, entity: 'calendar.auto', match: 'target', buffer_minutes: 0, soc: 80 } }));
+      const cur = (await ok('GET', 'api/control')).rules;
+      assert(cur.route_notify_enabled === false && cur.route_notify_minutes === 30, JSON.stringify(cur));
+      await refused('POST', 'api/control/settings', { ...cur, route_notify_enabled: true, route_notify_minutes: 200 }, 'between 5 and 120');
+      await ok('POST', 'api/notify', { recipients: [{ name: 'Alex', service: 'notify.mobile_app_pixel_8' }, { name: 'Log', service: 'notify.persistent_notification' }] });
+      const now = Date.now();
+      world.events = [
+        { summary: 'To Rivertown', description: 'target: 80', location: LOC, start: isoLocal(now + 20 * 60000, tz), end: isoLocal(now + 3 * 3600000, tz) },
+        { summary: 'To Sport', description: 'target: 80', location: null, start: isoLocal(now + 25 * 60000, tz), end: isoLocal(now + 4 * 3600000, tz) },
+        { summary: 'To home', description: 'target: 80', location: 'Home', start: isoLocal(now + 26 * 60000, tz), end: isoLocal(now + 5 * 3600000, tz) },
+      ];
+      try {
+        // Off (the default): nothing.
+        let n0 = world.calls.length;
+        await sleep(1500);
+        assert(routeNotes(n0).length === 0, `sent while off: ${routeNotes(n0).length}`);
+        // On, 30 minutes before.
+        n0 = world.calls.length;
+        await ok('POST', 'api/control/settings', { ...cur, route_notify_enabled: true, route_notify_minutes: 30 });
+        assert(await wait(() => routeNotes(n0).length === 2), `notifications: ${routeNotes(n0).length}`);
+        await sleep(1500);
+        const notes = routeNotes(n0);
+        assert(notes.length === 2, `sent again: ${notes.length}`);
+        const phone = notes.find((c) => c.service === 'mobile_app_pixel_8');
+        const other = notes.find((c) => c.service === 'persistent_notification');
+        assert(phone && phone.data.title === 'Route: To Rivertown' && phone.data.data && phone.data.data.clickAction === URL && phone.data.data.url === URL && !phone.data.message.includes('https://'), JSON.stringify(phone && phone.data));
+        assert(other && other.data.message.endsWith(`\n${URL}`), JSON.stringify(other && other.data));
+        // Only notifications: the link goes to no other action.
+        assert(callsSince(n0).filter((c) => JSON.stringify(c).includes('google.com/maps')).every((c) => c.domain === 'notify'), 'the link went elsewhere');
+        const shown = (await ok('GET', 'api/control')).route_upcoming;
+        assert(shown.length === 1 && shown[0].title === 'To Rivertown' && shown[0].sent === true, JSON.stringify(shown));
+        return `one route message (tap: Google Maps; link in the text for another notify action); none without a location or for the trip home`;
+      } finally {
+        world.events = [];
+        await ok('POST', 'api/control/settings', { ...cur, route_notify_enabled: false });
+        await ok('POST', 'api/notify', { service: 'notify.mobile_app_pixel_8' });
+      }
     });
   }
 

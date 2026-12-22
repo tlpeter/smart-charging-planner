@@ -7,14 +7,14 @@ const path = require('path');
 const ha = require('./ha');
 const { options } = require('./options');
 const settings = require('./settings');
-const { detectVehicles, placeEntities, percentSensors, findChargeLimit, isChargeLimit } = require('./vehicles');
+const { detectVehicles, placeEntities, percentSensors, findChargeLimit, isChargeLimit, findStartButton } = require('./vehicles');
 const activecar = require('./activecar');
 const MAX_VEHICLES = 6;
 const MAX_CHARGERS = 4;
 const { detectChargers, manualChargerOptions } = require('./chargers');
 const { detectGridMeters, detectLoadBalancers, manualGridOptions } = require('./grid');
 const { detectPriceSources, fetchPrices, fetchForecast, fixedTariff, summarise, totalPrice, priceBreakdown, isoLocal, parseLocal, localDate, localDateTime, tzParts, ACTION_SOURCES } = require('./prices');
-const { DAYS, normalise, collect, winnersPerDay, nextDeparture, calendarTrips, ignoredEvents, droppedEarlier } = require('./departures');
+const { DAYS, normalise, collect, winnersPerDay, nextDeparture, calendarTrips, ignoredEvents, droppedEarlier, setPlaceCheck } = require('./departures');
 const { chargePowerKw, energyNeededKwh, planCharging, planStaged, planCare, markCare, periods } = require('./planner');
 const { evaluateReadyGuard } = require('./reliability');
 const tripcost = require('./tripcost');
@@ -22,6 +22,7 @@ const weather = require('./weather');
 const chargestops = require('./chargestops');
 const carplace = require('./carplace');
 const precondition = require('./precondition');
+const routenotify = require('./routenotify');
 const sharing = require('./sharing');
 const { houseLoadProfile, availableForBlock } = require('./houseload');
 const { computeSavings } = require('./savings');
@@ -156,6 +157,28 @@ async function carChargeLimit(vehicle, states) {
     max: st.attributes && st.attributes.max,
     step: st.attributes && st.attributes.step,
   };
+}
+
+// The car's "Start charge" button (#70), looked up on the car's device once.
+const foundStart = new Map(); // device_id -> { entity_id, platform } | null
+async function carStartButton(vehicle) {
+  if (!vehicle || !vehicle.device_id) return null;
+  if (!foundStart.has(vehicle.device_id)) {
+    try {
+      const { entities } = await loadRegistries();
+      foundStart.set(vehicle.device_id, findStartButton(entities, vehicle.device_id));
+    } catch {
+      return null; // try again next time
+    }
+  }
+  return foundStart.get(vehicle.device_id);
+}
+// "Wake the car" is on when chosen, or by default for a Renault (#70): a
+// Renault that sleeps does not take a new charge limit until it wakes up.
+function wakeOn(rules, button) {
+  if (!button) return false;
+  if (rules && (rules.car_wake === true || rules.car_wake === false)) return rules.car_wake;
+  return button.platform === 'renault';
 }
 
 async function loadRegistries() {
@@ -322,6 +345,10 @@ function isReturnTrip(t) {
   // Your own home address as location (within 1 km of the home in Home Assistant).
   return !!t.location && tripcost.distance(t.location).status === 'home';
 }
+
+// "Only events with a place" (#67): a location, a place in the title that
+// the app knows (My places, a zone, "To Work") or a trip home.
+setPlaceCheck((t) => !!(t.location && String(t.location).trim()) || isReturnTrip(t) || !!tripcost.placeFor(null, t.title).place);
 
 // When the car is home after a trip home in the calendar (#62): the start of
 // "Naar huis" plus the drive from where the car is (the route's time, else
@@ -569,7 +596,7 @@ function lookAhead({ dep, events, tz, now, states, vehicle, mode, soc, targetSoc
     timeline.push(...chargeItems(planBlocks, { type: 'charge', expected: false, soc_to: socIfCharged ?? socAtDep, ...(ifPlugged ? { if_plugged: true } : {}) }, plan.minimum || null, !!plan.care));
   }
   const leave = (x, t, tr, socLeave, target) => {
-    timeline.push({ type: 'leave', time: x.time, title: x.title || (t && t.title) || null, location: t ? t.location || null : x.location || null, source: x.source, target_soc: target, soc: socAtLeave(socLeave), trip: tr ? { status: tr.status, reason: tr.reason || null, km: tr.km ?? null, back_km: tr.back_km ?? null, total_km: tr.total_km ?? null, stops: tr.via ? tr.via.length : 0, how: tr.how || null, use: tr.use || null, pct: tr.pct ?? null, place: tr.place || null, place_kind: tr.place_kind || null, ask: tr.ask || null } : null });
+    timeline.push({ type: 'leave', time: x.time, title: x.title || (t && t.title) || null, location: t ? t.location || null : x.location || null, source: x.source, target_soc: target, soc: socAtLeave(socLeave), trip: tr ? { status: tr.status, reason: tr.reason || null, km: tr.km ?? null, back_km: tr.back_km ?? null, total_km: tr.total_km ?? null, stops: tr.via ? tr.via.length : 0, how: tr.how || null, use: tr.use || null, pct: tr.pct ?? null, place: tr.place || null, place_kind: tr.place_kind || null, ask: tr.ask || null, cold: tr.cold || null } : null });
     // On to the next place, without going home in between. Each row: the
     // drive from the place before (km), the level when the car leaves there
     // (soc_from) and the level when it arrives here (soc, can be below 0).
@@ -676,9 +703,19 @@ function lookAhead({ dep, events, tz, now, states, vehicle, mode, soc, targetSoc
       out.expected = expected;
     }
     // The level when leaving: the target when the expected charging gets there.
+    // Prices not known (yet) up to this departure: an estimate that the car
+    // charges to the target as usual, like the "to 80%" line shows (#72).
+    // Before, only the part in known prices counted, so a later day started
+    // at the level the car came back with (0%, or even below).
     let socLeave = null;
     if (level != null) {
       if (!expected || !expected.below_goal) socLeave = level;
+      else if (!expected.prices_known) {
+        // Not more than fits between coming home and leaving again.
+        const fits = Math.max(0, x.time - Math.max(now, back)) / 3600000 * powerKw;
+        const share = expected.needed_kwh > 0 && Number.isFinite(fits) ? Math.min(1, fits / expected.needed_kwh) : 1;
+        socLeave = Math.round((level + (expected.soc_to - level) * share) * 10) / 10;
+      }
       else {
         const share = expected.needed_kwh > 0 ? Math.min(1, expected.planned_kwh / expected.needed_kwh) : 1;
         socLeave = Math.round((level + (expected.soc_to - level) * share) * 10) / 10;
@@ -1269,7 +1306,7 @@ const routes = {
       try {
         const fc = await forecastPrices(s.prices, tz, realEnd);
         prices = prices.concat(fc.prices);
-        forecastInfo = { entity_id: s.prices.forecast.entity_id, margin: fc.margin, count: fc.prices.length, until: fc.prices.length ? fc.prices[fc.prices.length - 1].end : null, warnings: fc.warnings };
+        forecastInfo = { entity_id: s.prices.forecast.entity_id, margin: fc.margin, count: fc.prices.length, until: fc.prices.length ? fc.prices[fc.prices.length - 1].end : null, stale: !!(fc.check && fc.check.stale), warnings: fc.warnings };
         warnPrices(fc.warnings, s.prices.forecast);
       } catch (err) {
         forecastInfo = { entity_id: s.prices.forecast.entity_id, error: err.message };
@@ -1652,6 +1689,9 @@ const routes = {
       carData,
       notes: plan.notes,
       carLimit: limited ? { value: carLimit.value, wanted: wantedSoc, writable: carLimit.writable, controlAllowed: options.allow_control } : null,
+      // #70: the charger is on and the app wants to charge, but the car takes no power.
+      noPowerSince: ST().wantNoPowerSince || null,
+      wakes: ST().wakes ? ST().wakes.count : 0,
     });
 
     // After this departure: the next goal, the expected battery level after the
@@ -2107,6 +2147,8 @@ const routes = {
     if (helper.enabled && !String(helper.datetime_entity || '').startsWith('input_datetime.')) throw badRequest('Choose a date/time helper');
     if (cal.enabled && !String(cal.entity || '').startsWith('calendar.')) throw badRequest('Choose a calendar');
     const match = ['target', 'keyword', 'all'].includes(cal.match) ? cal.match : 'target';
+    // Words separated by commas (#67): "EV, rit" -> "EV, rit"; at most 10 words.
+    const words = (x) => String(x || '').split(',').map((w) => w.trim().slice(0, 40)).filter(Boolean).slice(0, 10).join(', ');
     setDeparturesFor(s, vehicle, {
       ...cur,
       default_soc: soc(body.default_soc, 'Default'),
@@ -2123,10 +2165,12 @@ const routes = {
         enabled: !!cal.enabled,
         entity: cal.entity || null,
         match,
-        keyword: String(cal.keyword || '').slice(0, 40),
+        keyword: words(cal.keyword),
         buffer_minutes: buffer,
         soc: soc(cal.soc, 'Calendar'),
         language: ['auto', 'en', 'nl'].includes(cal.language) ? cal.language : 'auto',
+        require_place: cal.require_place === true,
+        skip_keyword: words(cal.skip_keyword),
       },
     });
     settings.save(s);
@@ -3602,8 +3646,9 @@ async function restartCar(planResult, entry, states, rules) {
   const now = Date.now();
   const stuck = entry.want === 'charge' && entry.plugged === true && entry.charging !== true && !((Number(entry.power_w) || 0) > 500)
     && (!entry.switch_state || entry.switch_state.on === true);
-  if (!stuck) { ST().wantNoPowerSince = null; return; }
+  if (!stuck) { ST().wantNoPowerSince = null; ST().wakes = null; return; }
   if (!ST().wantNoPowerSince) ST().wantNoPowerSince = now;
+  await wakeCar(planResult, entry, rules).catch((err) => ha.warn('Waking the car failed:', err.message));
   if (!rules || rules.car_limit_restart !== true) return;
   const s = settings.load();
   if (!managingCarLimit(s) || !planResult) return;
@@ -3630,6 +3675,47 @@ async function restartCar(planResult, entry, states, rules) {
   ha.log(`The car takes no power while it should: car charge limit ${lim.value}% → ${lower}% and back, to restart it`);
   await sendCarLimit(lim, lower, 'Restart the car: it takes no power', true);
 }
+// "Wake the car" (#70). A car that sleeps (Renault) does not see a new
+// charge limit and asks for no power, even with the charger on. When the app
+// wants to charge and no power flows for 2 minutes, it presses the car's
+// "Start charge" button, which wakes the car. One retry after 15 minutes, no
+// more; after that Ready Guard tells you (see evaluateReadyGuard).
+const WAKE_AFTER_MS = Number(process.env.SCP_WAKE_AFTER_MS) || 2 * 60000;
+const WAKE_RETRY_MS = Number(process.env.SCP_WAKE_RETRY_MS) || 15 * 60000;
+const WAKE_MAX = 2;
+async function wakeCar(planResult, entry, rules) {
+  const now = Date.now();
+  if (!planResult || !planResult.vehicle) return;
+  const bc = boost.current();
+  if (bc && bc.mode === 'on') return; // possibly a visitor's car
+  const s = settings.load();
+  const vehicle = s.vehicles.find((x) => x.id === planResult.vehicle.id) || null;
+  const button = await carStartButton(vehicle);
+  if (!wakeOn(rules, button)) return;
+  const since = Math.max(ST().wantNoPowerSince, entry.switch_state && entry.switch_state.since ? entry.switch_state.since : 0);
+  if (now - since < WAKE_AFTER_MS) return;
+  const w = ST().wakes || (ST().wakes = { count: 0, at: 0 });
+  if (w.count >= WAKE_MAX || (w.count && now - w.at < WAKE_RETRY_MS)) return;
+  w.count += 1;
+  w.at = now;
+  const command = { service: 'button.press', data: {}, target: { entity_id: button.entity_id } };
+  const line = {
+    time: now, live: true, want: 'charge', code: 'car_wake',
+    reason: `The car takes no power while it should: press ${button.entity_id} to wake it${w.count > 1 ? ' (second try)' : ''}`,
+    commands: [{ what: 'wake the car', service: command.service, data: command.data, target: command.target }],
+    agrees: true, sent: false, control_allowed: options.allow_control,
+  };
+  try {
+    await ha.sendControl(command, [{ service: command.service, entity_id: button.entity_id }]);
+    line.sent = true;
+    ha.log(`The car takes no power while it should: pressed ${button.entity_id} to wake it (try ${w.count} of ${WAKE_MAX})`);
+  } catch (err) {
+    line.error = err.message;
+    ha.warn(`Could not wake the car with ${button.entity_id}: ${err.message}`);
+  }
+  controller.logSent(line);
+}
+
 async function manageCarLimit(planResult, actual, states) {
   const s = settings.load();
   if (!managingCarLimit(s) || !planResult || actual.plugged !== true) return;
@@ -3751,6 +3837,11 @@ function refreshPlan(reason, { fresh = false, noControl = false } = {}) {
         await notifier.notify('rg_risk', 'Ready Guard: target at risk',
           `${rg.message} Departure is ${hmLocal(result.departure.time)}.`,
           { key: `ready:not-achievable:${result.departure.time}`, minGapMs: 6 * 3600000 });
+      } else if (rg && rg.not_charging && result.departure) {
+        // #70: its own message, so an earlier "plug in" does not hide it. Before
+        // "Ready Guard active": that would say it charges, and it does not.
+        await notifier.notify('car_not_charging', 'The car is not charging', `${rg.message} Departure is ${hmLocal(result.departure.time)}.`,
+          { key: `ready:nopower:${result.departure.time}`, minGapMs: 2 * 3600000 });
       } else if (rg && rg.protect && !result.boost) {
         await notifier.notify('rg_active', 'Ready Guard active', rg.message,
           { key: `ready:active:${result.departure.time}`, minGapMs: 6 * 3600000 });
@@ -4405,6 +4496,7 @@ function shareConnection(s, steps) {
 // Plans of every charger (more chargers), or the one charger.
 async function refreshAll(reason, opts = {}) {
   preconditionRefresh().catch((err) => ha.warn('Preconditioning schedule failed:', err.message));
+  routeRefresh().catch((err) => ha.warn('Route schedule failed:', err.message));
   const s = settings.load();
   const list = chargersList(s);
   if (list.length <= 1) return refreshPlan(reason, opts);
@@ -4444,6 +4536,46 @@ async function preconditionRefresh(now = Date.now()) {
     // The whole Looking ahead range (30 days), not only a week (#64).
     const others = winnersPerDay(collect(dep, { states, events, tz, now, days: AHEAD_MAX_DAYS + 1, cars: carCtx(s, v), skip: isReturnTrip }), tz).map((d) => d.winner).filter((x) => x.source !== 'calendar');
     precondition.setSchedule(v.id, [...precondition.schedule({ trips, cfg, isReturn: isReturnTrip }), ...precondition.fromDepartures({ departures: others, cfg })].sort((a, b) => a.at - b.at));
+  }
+}
+
+// "Send the route to my phone before a trip" (#66): the calendar trips with
+// a location, of every car (a trip for every car gives one message).
+// Recalculated with every refresh; sent from the minute step.
+async function routeRefresh(now = Date.now()) {
+  const s = settings.load();
+  const rules = rulesFor(s);
+  if (!rules.route_notify_enabled) { routenotify.setSchedule([]); return; }
+  const tz = ha.state.timeZone;
+  const all = [];
+  for (const v of cars(s)) {
+    const dep = departuresFor(s, v);
+    const { events, error } = await calendarEvents(dep, tz, now);
+    if (error && !events.length) continue;
+    all.push(...calendarTrips(dep, events, tz, now, carCtx(s, v)));
+  }
+  routenotify.setSchedule(routenotify.schedule({ trips: all, minutes: rules.route_notify_minutes, isReturn: isReturnTrip }));
+}
+
+let routeBusy = false;
+async function routeStep() {
+  if (routeBusy || !ha.state.connected) return;
+  if (!rulesFor(settings.load()).route_notify_enabled) return;
+  routeBusy = true;
+  try {
+    const done = await routenotify.step({
+      now: Date.now(),
+      send: (m) => {
+        const what = m.title || m.location;
+        const msg = `${what}: leave at ${hmLocal(m.until)} for ${m.location}. Tap to open the route in Google Maps; there you can send it to your car.`;
+        return notifier.notify('trip_route', `Route: ${what}`, msg, { vehicleId: m.car_id, extra: { url: m.url, tag: `scp_route_${m.until}` } });
+      },
+    });
+    for (const m of done) ha.log(`Route to ${m.title || 'the next trip'} (${hmLocal(m.until)}): ${m.result}`);
+  } catch (err) {
+    ha.warn('Sending the route failed:', err.message);
+  } finally {
+    routeBusy = false;
   }
 }
 
@@ -4628,6 +4760,11 @@ routes['GET /api/control'] = async () => {
     options: await ruleEntityOptions(s, states, rules),
     now: ST().lastDryRun,
     car_limit: await carChargeLimit(currentVehicle(s), states).catch(() => null),
+    car_wake: await (async () => {
+      const button = await carStartButton(currentVehicle(s)).catch(() => null);
+      return { button: button ? button.entity_id : null, platform: button ? button.platform : null, on: wakeOn(rules, button) };
+    })(),
+    route_upcoming: rules.route_notify_enabled ? routenotify.upcoming().slice(0, 3).map((m) => ({ title: m.title, at: m.at, until: m.until, sent: m.sent })) : [],
     chosen_start_stop: (() => {
       const c = chosenMethods(methods, rules);
       const cmd = c && controller.startStopCommand(c.start_stop, true, methods && methods.device_id);
@@ -5035,13 +5172,18 @@ routes['POST /api/control/settings'] = async (req) => {
     battery_care_early_saving: num(b.battery_care_early_saving, 'Battery care: charge earlier when it saves at least', 0.01, 100, true),
     car_limit_off: b.car_limit_off === true,
     car_limit_restart: b.car_limit_restart === true,
+    // true/false: your choice; 'auto': back to the default (on for a Renault); left out: unchanged.
+    car_wake: b.car_wake === true ? true : b.car_wake === false ? false : b.car_wake === 'auto' ? null : (prev.car_wake ?? null),
     trip_topup_enabled: b.trip_topup_enabled === true,
     trip_topup_reserve: num(b.trip_topup_reserve ?? 10, 'Reserve when back home', 0, 50),
+    route_notify_enabled: b.route_notify_enabled === true,
+    route_notify_minutes: num(b.route_notify_minutes ?? 30, 'Send the route this many minutes before', 5, 120),
     min_choice: num(b.min_choice ?? 30, 'Default minimum for quick choices', 20, 45),
   };
   settings.save(s);
   ST().lastDryRun = null;
   ST().conflictsCache = null;
+  routeRefresh().catch((err) => ha.warn('Route schedule failed:', err.message));
   return { ok: true, control: rulesFor(s) };
 };
 
@@ -5088,6 +5230,8 @@ function startBackgroundRefresh() {
   // Preconditioning (#44): checked every minute, also when the car is away.
   precondition.recover();
   setInterval(() => { preconditionStep().catch(() => {}); }, Number(process.env.SCP_PRECONDITION_MS) || 60000);
+  // The route to the next trip (#66): checked every minute.
+  setInterval(() => { routeStep().catch(() => {}); }, Number(process.env.SCP_ROUTE_MS) || 60000);
   // With control on, check the charger every minute between plan refreshes,
   // so plugging in or the start of a planned period is followed quickly.
   if (options.allow_control === true && every > 60000) {
@@ -5125,6 +5269,7 @@ async function forecastPrices(cfg, tz, fromMs) {
   return {
     margin,
     warnings: fc.warnings,
+    check: fc.check || null,
     prices: fc.prices.map((p) => {
       const expected = totalPrice(p.price, costs);
       return { ...p, forecast: true, expected, total: expected + margin };
@@ -5174,6 +5319,7 @@ async function forecastSummary(cfg, result) {
       overlap,
       entity_id: cfg.forecast.entity_id,
       margin: fc.margin,
+      check: fc.check,
       count: list.length,
       from: list.length ? list[0].start : null,
       until: list.length ? list[list.length - 1].end : null,
@@ -5262,10 +5408,13 @@ function priceConfigFrom(body, opts = {}) {
     // forecast that is already all-in would otherwise get VAT a second time.
     const explicit = types.includes(body.forecast_price_type);
     if (!explicit && !(opts && opts.test)) throw badRequest('Forecast: choose what the forecast price is (market price excl. VAT, incl. VAT, or all-in)');
+    // Older than this: not used (#27).
+    const maxAge = body.forecast_max_age === undefined || body.forecast_max_age === '' ? 48 : num(body.forecast_max_age, 'Forecast maximum age', 6, 168);
     forecast = {
       entity_id: fcEntity,
       price_type: explicit ? body.forecast_price_type : priceType,
       margin,
+      max_age_hours: maxAge,
       basis_explicit: explicit,
     };
   }

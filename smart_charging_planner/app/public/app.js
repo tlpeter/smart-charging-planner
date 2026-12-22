@@ -878,24 +878,28 @@ function durationText(minutes) {
     } catch { /* private window */ }
     let pastData = null; // { hours, before, at, prices, charged }
 
-    // How far Looking ahead (Home) and the departures (Plan) look: 7, 14 or
-    // 30 days. Kept in this browser, like the chart range (#4).
-    const AHEAD_RANGES = [[7, '7 days'], [14, '14 days'], [30, '30 days']];
+    // How far Looking ahead (Home) and the departures (Plan) look: 24 hours
+    // (#52), 7, 14 or 30 days. Kept in this browser, like the chart range (#4).
+    // The value is in days, so 24 hours is 1. Plan has no 24 hours: it then
+    // shows 7 days (a departure list of one day says little).
+    const AHEAD_RANGES = [[1, '24 hours'], [7, '7 days'], [14, '14 days'], [30, '30 days']];
     let aheadDays = 7;
     try {
       const saved = Number(localStorage.getItem('scp-ahead-days'));
       if (AHEAD_RANGES.some(([d]) => d === saved)) aheadDays = saved;
     } catch { /* private window */ }
-    function aheadButtonsHtml() {
-      return `<div class="range ahead-range" role="group" aria-label="How far ahead">${AHEAD_RANGES.map(([d, label]) =>
-        `<button type="button" data-ahead="${d}" aria-pressed="${d === aheadDays}">${label}</button>`).join('')}</div>`;
+    const planAheadDays = () => Math.max(7, aheadDays);
+    function aheadButtonsHtml(plan = false) {
+      const on = plan ? planAheadDays() : aheadDays;
+      return `<div class="range ahead-range" role="group" aria-label="How far ahead">${AHEAD_RANGES.filter(([d]) => !plan || d >= 7).map(([d, label]) =>
+        `<button type="button" data-ahead="${d}" aria-pressed="${d === on}">${label}</button>`).join('')}</div>`;
     }
     document.addEventListener('click', (e) => {
       const b = e.target.closest('.ahead-range button[data-ahead]');
       if (!b || Number(b.dataset.ahead) === aheadDays) return;
       aheadDays = Number(b.dataset.ahead);
       try { localStorage.setItem('scp-ahead-days', String(aheadDays)); } catch { /* private window */ }
-      document.querySelectorAll('.ahead-range button').forEach((x) => x.setAttribute('aria-pressed', String(Number(x.dataset.ahead) === aheadDays)));
+      document.querySelectorAll('.ahead-range button').forEach((x) => x.setAttribute('aria-pressed', String(Number(x.dataset.ahead) === (x.closest('#tab-departures') ? planAheadDays() : aheadDays))));
       const card = document.getElementById('next-goal-card');
       if (card && lastPlan) card.outerHTML = nextGoalHtml(lastPlan);
       if (!$('tab-departures') || !$('tab-departures').hidden) loadDepartures();
@@ -1583,7 +1587,7 @@ function durationText(minutes) {
     function tripText(t) {
       if (!t) return '';
       const how = t.how === 'estimate' ? ' (straight line × 1.3, estimate)' : t.how === 'manual' ? ' (distance you entered)' : '';
-      const cold = t.cold ? (t.cold.temp == null ? ', no temperature forecast' : t.cold.factor > 1.0005 ? `, ${tidy(t.cold.temp)} °C: +${Math.round((t.cold.factor - 1) * 100)}% for the cold` : `, ${tidy(t.cold.temp)} °C: no extra for the cold`) : '';
+      const cold = t.cold ? (t.cold.temp == null ? ', no temperature forecast' : t.cold.factor > 1.0005 ? `, ${tidy(t.cold.temp)} °C: +${Math.round((t.cold.factor - 1) * 100)}% for the cold` : t.cold.factor < 0.9995 ? `, ${tidy(t.cold.temp)} °C: -${Math.round((1 - t.cold.factor) * 100)}% (warmer than your recent drives)` : `, ${tidy(t.cold.temp)} °C: no extra for the cold`) : '';
       const use = (t.use === 'learned' ? 'learned from your trips' : t.use === 'range' ? "from the car's range" : t.use === 'consumption' ? 'from the use per 100 km' : '') + cold;
       const via = t.place ? ` <span class="muted">(${esc(t.place)}, ${t.place_kind === 'zone' ? 'zone in Home Assistant' : 'from My places'})</span>` : '';
       switch (t.status) {
@@ -1644,7 +1648,7 @@ function durationText(minutes) {
       const n = d.next;
       const all = n && n.timeline ? n.timeline : [];
       if (!all.some((x) => x.type === 'leave') || (all.filter((x) => x.type === 'leave').length < 2 && n.trip.pct == null)) return '';
-      // The chosen range (7, 14 or 30 days): up to the first departure after
+      // The chosen range (24 hours, 7, 14 or 30 days): up to the first departure after
       // it; a trip that starts inside keeps its way back home.
       const until = Date.now() + aheadDays * 86400000;
       const cut = all.findIndex((x) => x.type === 'leave' && x.time >= until);
@@ -1854,7 +1858,7 @@ function durationText(minutes) {
         <div class="ready-kicker">LOOKING AHEAD · THE COMING DAYS</div>
         ${aheadButtonsHtml()}
         ${placeNote(d)}
-        <div class="tl-days">${rows || '<p class="muted small">No departures in this period.</p>'}</div>
+        <div class="tl-days">${rows || `<p class="muted small">${aheadDays === 1 ? 'Nothing planned in the next 24 hours.' : 'No departures in this period.'}</p>`}</div>
         <p class="muted small"><span class="tl-key exp"></span>Orange is expected charging after a trip. Tap a day for the details.</p>
         ${priceNote && days.some((x) => x.est) ? `<p class="muted small">${priceNote}</p>` : ''}
       </div>`;
@@ -2643,7 +2647,7 @@ function durationText(minutes) {
 
     async function loadDepartures() {
       try {
-        const d = await api('GET', depCar ? `api/departures?vehicle=${encodeURIComponent(depCar)}&ahead=${aheadDays}` : `api/departures?ahead=${aheadDays}`);
+        const d = await api('GET', depCar ? `api/departures?vehicle=${encodeURIComponent(depCar)}&ahead=${planAheadDays()}` : `api/departures?ahead=${planAheadDays()}`);
         depTz = d.time_zone;
         const dep = d.departures;
         if (d.cars) depCar = d.vehicle_id;
@@ -2659,7 +2663,7 @@ function durationText(minutes) {
           ${droppedHtml(d.departure_dropped)}
           ${d.upcoming.length > 1 ? `
           <details${keep('dep-next-days')}><summary class="small muted" style="margin-top:8px;cursor:pointer">Next ${esc(d.ahead_days || 7)} days</summary>
-            ${aheadButtonsHtml()}
+            ${aheadButtonsHtml(true)}
             <table class="periods">
               ${d.upcoming.map((u) => `<tr><td>${depLabel(u.winner)}${(u.later || []).map((o) => `<div class="small muted">later that day: ${esc(depFmt(leaveOf(o), { hour: '2-digit', minute: '2-digit' }))}${o.title ? ' · ' + esc(o.title) : ''}</div>`).join('')}${u.others.map((o) => o.dropped_earlier
                 ? `<div class="small warn-text">${esc(depWhen(leaveOf(o)))} · ${esc(o.soc)}% · ${esc(SOURCE_NAMES[o.source])} · not used: a later ${esc((SOURCE_NAMES[u.winner.source] || '').toLowerCase())} departure wins this day</div>`
@@ -2701,7 +2705,7 @@ function durationText(minutes) {
               <td>${esc(t.title)}${t.trip_home ? ' <span class="chip">Trip home</span>' : ''}${t.location ? `<div class="src">${esc(t.location)}</div>` : ''}${t.precondition ? `<div class="src">Precondition: yes${t.precondition_at ? ` (${esc(hm(t.precondition_at))})` : ''}</div>` : ''}${t.trip_home && t.home ? `<div class="src">${t.home.drive_min ? `Home about ${esc(hm(t.home.at))} (${esc(t.home.drive_min)} min ${t.home.how === 'route' ? 'by road' : 'estimated'})` : `Home ${esc(hm(t.home.at))} (end of the appointment; the drive is not known)`}</div>` : ''}${t.cost && (t.cost.status !== 'unknown' || t.cost.reason === 'not_found') ? `<div class="src">${tripText(t.cost)}</div>` : ''}${d.cars ? (t.car_unknown ? `<div class="src warn-text">Car "${esc(t.car)}" not recognised: counts for every car</div>` : t.car ? `<div class="src">Car: ${esc(t.car)}</div>` : '<div class="src">Every car</div>') : ''}</td>
               <td class="n">${esc(t.soc)}%${t.topup ? `<div class="src">raised, was ${esc(t.topup.from)}%</div>` : t.soc_from_event ? '' : '<div class="src">default</div>'}</td>
             </tr>`).join('')}
-          </table>` : `<p class="muted">No trips found in this calendar for the next ${esc(Math.max(14, d.ahead_days || 7))} days${dep.calendar.match === 'target' ? ' (looking for events with "target: 80", "doel: 80" or similar in the description)' : ''}.</p>`}
+          </table>` : `<p class="muted">No trips found in this calendar for the next ${esc(Math.max(14, d.ahead_days || 7))} days${dep.calendar.match === 'target' ? ' (looking for events with "doel: 80", "goal: 80" or "target: 80")' : ''}.</p>`}
           ${(d.calendar_ignored || []).length ? `<p class="small warn-text" style="margin-top:8px">Not used as a trip (an all-day event has no time to leave; give it a start time):</p><ul class="small">${d.calendar_ignored.map((x) => `<li>${esc(depFmt(Date.parse(x.date + 'T12:00:00Z'), { weekday: 'short', day: 'numeric', month: 'short' }))} · ${esc(x.title || 'untitled')}</li>`).join('')}</ul>` : ''}`;
 
         renderTripForm(d);
@@ -2749,6 +2753,9 @@ function durationText(minutes) {
         f.cal_entity.innerHTML = entityOptions(d.options.calendar.map((c) => ({ ...c, name: c.writable ? c.name : `${c.name} – read only` })), dep.calendar.entity, '— choose —');
         f.cal_match.value = dep.calendar.match || 'target';
         f.cal_keyword.value = dep.calendar.keyword;
+        f.cal_require_place.checked = dep.calendar.require_place === true;
+        f.cal_skip_keyword.value = dep.calendar.skip_keyword || '';
+        $('cal-place-field').hidden = f.cal_match.value === 'target';
         $('cal-keyword-field').hidden = f.cal_match.value !== 'keyword';
         f.cal_buffer.value = dep.calendar.buffer_minutes;
         f.cal_soc.value = dep.calendar.soc;
@@ -2777,6 +2784,7 @@ function durationText(minutes) {
         helper: { enabled: f.helper_enabled.checked, datetime_entity: f.helper_datetime.value, soc_entity: f.helper_soc.value, precondition: f.helper_precondition.checked, precondition_entity: f.helper_precondition_entity.value || null },
         calendar: {
           enabled: f.cal_enabled.checked, entity: f.cal_entity.value, match: f.cal_match.value, keyword: f.cal_keyword.value,
+          require_place: f.cal_require_place.checked, skip_keyword: f.cal_skip_keyword.value,
           buffer_minutes: f.cal_buffer.value, soc: f.cal_soc.value, language: f.cal_language.value,
         },
       };
@@ -3050,8 +3058,19 @@ function durationText(minutes) {
       f.battery_care_early_saving.value = r.battery_care_early_saving ?? '';
       f.car_limit_off.checked = !!r.car_limit_off;
       f.car_limit_restart.checked = !!r.car_limit_restart;
+      // #70: on by default for a Renault (the server says what is in effect).
+      const wake = d.car_wake || {};
+      f.car_wake.checked = !!wake.on;
+      f.car_wake.disabled = !wake.button;
+      $('car-wake-now').innerHTML = wake.button ? `Button: <code>${esc(wake.button)}</code>` : '<span class="differ">No "Start charge" button found on the car.</span>';
       f.trip_topup_enabled.checked = !!r.trip_topup_enabled;
       f.trip_topup_reserve.value = r.trip_topup_reserve ?? 10;
+      f.route_notify_enabled.checked = !!r.route_notify_enabled;
+      f.route_notify_minutes.value = r.route_notify_minutes ?? 30;
+      const routes = d.route_upcoming || [];
+      $('route-next').innerHTML = routes.length
+        ? 'Next: ' + routes.map((x) => `${esc(x.title || 'trip')} at ${esc(new Date(x.at).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: d.time_zone || undefined }))}${x.sent ? ' (sent)' : ''}`).join(' · ')
+        : 'No trip with a location in the coming days.';
       f.min_choice.value = r.min_choice ?? 30;
       const lim = d.car_limit;
       $('car-limit-now').innerHTML = lim && lim.entity_id
@@ -3087,8 +3106,9 @@ function durationText(minutes) {
           battery_care_soc: f.battery_care_soc.value,
           battery_care_hours: f.battery_care_hours.value,
           battery_care_early_saving: f.battery_care_early_saving.value,
-          car_limit_off: f.car_limit_off.checked, car_limit_restart: f.car_limit_restart.checked, min_choice: f.min_choice.value,
+          car_limit_off: f.car_limit_off.checked, car_limit_restart: f.car_limit_restart.checked, car_wake: f.car_wake.disabled ? undefined : f.car_wake.checked, min_choice: f.min_choice.value,
           trip_topup_enabled: f.trip_topup_enabled.checked, trip_topup_reserve: f.trip_topup_reserve.value,
+          route_notify_enabled: f.route_notify_enabled.checked, route_notify_minutes: f.route_notify_minutes.value,
         });
         document.activeElement.blur();
         await loadControl();
@@ -3745,6 +3765,7 @@ function durationText(minutes) {
 
     $('dep-form').cal_match.addEventListener('change', (e) => {
       $('cal-keyword-field').hidden = e.target.value !== 'keyword';
+      $('cal-place-field').hidden = e.target.value === 'target';
     });
 
     // Links like <a data-goto="departures"> switch tabs.
@@ -3780,8 +3801,14 @@ function durationText(minutes) {
       if (!f) return '';
       const row = (label, value) => `<div class="row"><span class="label">${esc(label)}</span><span class="value">${value}</span></div>`;
       if (f.error) return row('Forecast', `<span class="fail">${esc(f.error)}</span>`);
-      if (!f.count) return row('Forecast', '<span class="muted">No forecast prices after the real prices</span>');
-      return `
+      // Freshness and reach of the sensor (#27).
+      const c = f.check;
+      const age = (h) => (h < 1 ? 'less than an hour ago' : h < 72 ? `${Math.round(h)} hours ago` : `${Math.round(h / 24)} days ago`);
+      const checks = c ? `
+        ${row('Forecast updated', c.updated_at ? `<span class="${c.stale ? 'fail' : 'ok'}">${esc(fmtTime(c.updated_at))}</span> <span class="muted small">${esc(age(c.age_hours))}${c.stale ? ` · older than ${esc(c.max_age_hours)} hours: not used` : ''}${c.updated_from && c.updated_from !== 'sensor' ? ` · from "${esc(c.updated_from)}"` : ''}</span>` : '<span class="muted">Not known</span>')}
+        ${row('Forecast reaches', c.until ? `${esc(fmtTime(c.until))} <span class="muted small">${esc(c.entries)} prices in "${esc((c.lists || []).join('", "'))}"${c.unit ? ` · ${esc(c.unit)}` : ''}${c.local_times ? ' · times without a time zone are read as local time' : ''}</span>` : '<span class="fail">No prices</span>')}` : '';
+      if (!f.count) return `${checks}${row('Forecast', '<span class="muted">No forecast prices after the real prices</span>')}${(f.warnings || []).map((w) => `<div class="note">${esc(w)}</div>`).join('')}`;
+      return `${checks}
         ${row('Forecast', `<span class="ok">${f.count}</span> prices, ${esc(fmtTime(f.from))} – ${esc(fmtTime(f.until))}`)}
         ${row('Forecast average (all-in)', `${fmtPrice(f.average)} <span class="muted small">+ margin ${Number(f.margin).toFixed(3)}</span>`)}
         ${row('Forecast lowest', f.lowest ? `${fmtPrice(f.lowest.total)} <span class="muted small">at ${esc(fmtTime(f.lowest.start))}</span>` : '–')}
@@ -3907,6 +3934,7 @@ function durationText(minutes) {
         if (preselect && preselect.forecast) {
           $('prices-form').forecast_price_type.value = preselect.forecast.price_type;
           $('prices-form').forecast_margin.value = preselect.forecast.margin;
+          $('prices-form').forecast_max_age.value = preselect.forecast.max_age_hours || 48;
         }
         if (preselect) {
           // A saved home or area: the source itself is found without it (#16).
@@ -4053,7 +4081,7 @@ function durationText(minutes) {
       await detectPrices(src ? {
         source: src.type === 'fixed' ? { ...src, ...keep.fixed } : src,
         price_type: keep.price_type, purchase_fee: keep.purchase_fee, energy_tax: keep.energy_tax, vat_percent: keep.vat_percent,
-        forecast: keep.forecast_entity ? { entity_id: keep.forecast_entity, price_type: keep.forecast_price_type, margin: keep.forecast_margin } : null,
+        forecast: keep.forecast_entity ? { entity_id: keep.forecast_entity, price_type: keep.forecast_price_type, margin: keep.forecast_margin, max_age_hours: keep.forecast_max_age } : null,
       } : savedPrices);
     });
     $('prices-source').addEventListener('change', showSourceDetail);
@@ -4735,6 +4763,9 @@ function durationText(minutes) {
       $('settings-nav').hidden = main !== 'settings' || wizardActive;
       $('history-nav').hidden = main !== 'history';
       document.querySelectorAll('#settings-nav .subtab, #history-nav .subtab').forEach((b) => b.classList.toggle('active', b.dataset.sub === sub));
+      // The settings search (#68): on Plan and on every Settings page.
+      $('settings-search').hidden = !(main === 'settings' || main === 'departures') || wizardActive;
+      closeSearch();
       const show = sub || main;
       currentShow = show;
       ensurePageHeading(show);
@@ -4751,6 +4782,140 @@ function durationText(minutes) {
       if (show === 'log' || show === 'ctlset' || show === 'charger') loadControl();
       [0, 250, 1000].forEach((delay) => setTimeout(() => refreshRangeValues(), delay));
     }
+    // ---------- Settings search (#68) ----------
+    // Finds a setting by its name or its explanation, on Plan and every
+    // Settings page. A click opens the page, scrolls to the setting and
+    // lights it up for a moment. The search reads the page itself, so new
+    // settings are found without a list to keep up to date.
+    // Dutch words find the English settings too (the app is in English).
+    const SEARCH_WORDS = {
+      agenda: 'calendar', afspraak: 'event', afspraken: 'events', rit: 'trip', ritten: 'trips', reis: 'trip',
+      vertrek: 'departure', vertrektijd: 'departure', weekschema: 'schedule', schema: 'schedule', doel: 'target',
+      laden: 'charg', opladen: 'charg', lading: 'charg', laadpaal: 'charger', lader: 'charger', laadpunt: 'charger',
+      laadstroom: 'current', stroom: 'current', ampere: 'current', fase: 'phase', fases: 'phase',
+      auto: 'car', wagen: 'car', voertuig: 'vehicle', accu: 'battery', batterij: 'battery', thuisbatterij: 'battery',
+      percentage: 'level', niveau: 'level', minimum: 'minimum', voorverwarmen: 'precondition', voorconditioneren: 'precondition',
+      verwarmen: 'precondition', koelen: 'precondition', zon: 'solar', zonne: 'solar', zonnepanelen: 'solar', overschot: 'surplus',
+      prijs: 'price', prijzen: 'price', tarief: 'price', kosten: 'cost', besparing: 'saving', belasting: 'tax', btw: 'vat',
+      net: 'grid', aansluiting: 'connection', zekering: 'fuse', hoofdzekering: 'fuse', meter: 'meter', verbruik: 'use',
+      melding: 'notif', meldingen: 'notif', bericht: 'notif', telefoon: 'phone', locatie: 'location', plek: 'place',
+      plekken: 'places', thuis: 'home', huis: 'home', werk: 'work', laadstop: 'stop', laadstops: 'stop', snelladen: 'charging stop',
+      route: 'route', kou: 'cold', winter: 'cold', temperatuur: 'temperature', kilometerstand: 'odometer', afstand: 'distance',
+      pauze: 'pause', pauzeren: 'pause', regels: 'rules', besturing: 'control', woord: 'word', woorden: 'words', overslaan: 'skip',
+      herinnering: 'reminder', taal: 'language', diagnose: 'diagnostic', storing: 'diagnostic', logboek: 'log',
+    };
+    const searchNorm = (t) => String(t || '').toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/\s+/g, ' ').trim();
+    let searchHits = [];
+
+    // Every setting on Plan and the Settings pages: its name, explanation,
+    // card title and page.
+    function searchIndex() {
+      const pages = [['departures', 'Plan'], ...SETTINGS_SUBS.filter((x) => x !== 'setup').map((x) => {
+        const b = document.querySelector(`#settings-nav .subtab[data-sub="${x}"]`);
+        return [x, `Settings › ${b ? b.textContent.trim() : x}`];
+      })];
+      const out = [];
+      for (const [page, pageName] of pages) {
+        const sec = $('tab-' + page);
+        if (!sec) continue;
+        sec.querySelectorAll('label, h2').forEach((el) => {
+          if (el.closest('.page-heading')) return;
+          const name = el.textContent.replace(/\s+/g, ' ').trim();
+          if (!name || name.length < 3) return;
+          const card = el.closest('.card');
+          const h2 = card && card.querySelector('h2');
+          const title = h2 ? h2.textContent.replace(/\s+/g, ' ').trim() : '';
+          let help = '';
+          const field = el.closest('.field');
+          const after = el.tagName === 'H2' ? el.nextElementSibling : (field ? field.querySelector('p.muted') : el.nextElementSibling);
+          if (after && after.matches('p.muted')) help = after.textContent;
+          out.push({ page, path: el.tagName === 'H2' ? pageName : `${pageName}${title ? ` › ${title}` : ''}`, name, help, kind: el.tagName === 'H2' ? 'card' : 'setting' });
+        });
+      }
+      // The same name twice on one page (for example per car) is shown once.
+      const seen = new Set();
+      return out.filter((x) => { const k = `${x.page}|${x.name}`; if (seen.has(k)) return false; seen.add(k); return true; });
+    }
+
+    // Each word must be found (or its English word for a Dutch one); a hit in
+    // the name counts more than one in the explanation.
+    function searchFind(query) {
+      const words = searchNorm(query).split(' ').filter((w) => w.length >= 2);
+      if (!words.length) return [];
+      const alts = words.map((w) => [w, ...Object.entries(SEARCH_WORDS).filter(([k]) => w.length >= 3 && k.startsWith(w)).map(([, v]) => v)]);
+      return searchIndex().map((x) => {
+        const name = searchNorm(x.name);
+        const all = searchNorm(`${x.name} ${x.path} ${x.help}`);
+        let score = 0;
+        for (const a of alts) {
+          if (a.some((w) => name.includes(w))) score += 3;
+          else if (a.some((w) => all.includes(w))) score += 1;
+          else return null;
+        }
+        return { ...x, score: score + (x.kind === 'card' ? 1 : 0) };
+      }).filter(Boolean).sort((a, b) => b.score - a.score).slice(0, 15);
+    }
+
+    function showSearch() {
+      const box = $('search-results');
+      const q = $('search-input').value;
+      if (searchNorm(q).length < 2) { box.hidden = true; box.innerHTML = ''; return; }
+      searchHits = searchFind(q);
+      box.innerHTML = searchHits.length
+        ? searchHits.map((x, i) => `<a href="#" class="search-hit" role="option" data-goto="${esc(x.page)}" data-search-hit="${i}"><strong>${esc(x.name)}</strong><span>${esc(x.path)}</span></a>`).join('')
+        : '<div class="search-none">No setting found. Try another word.</div>';
+      box.hidden = false;
+    }
+    function closeSearch() {
+      if (!$('search-results')) return;
+      $('search-results').hidden = true;
+    }
+
+    // After the page is open: find the setting again (the page may have been
+    // drawn again), scroll to it and light it up. A setting inside a part that
+    // is closed (its option is off) lights up the nearest visible part.
+    function goToHit(hit) {
+      setTimeout(() => {
+        const sec = $('tab-' + hit.page);
+        if (!sec) return;
+        const el = [...sec.querySelectorAll('label, h2')].find((x) => x.textContent.replace(/\s+/g, ' ').trim() === hit.name);
+        if (!el) return;
+        let target = el.tagName === 'H2' ? (el.closest('.card') || el) : (el.closest('.field') || el);
+        while (target && target !== sec && !target.getClientRects().length) target = target.parentElement;
+        if (!target || target === sec) return;
+        target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        target.classList.remove('search-flash');
+        void target.offsetWidth;
+        target.classList.add('search-flash');
+        setTimeout(() => target.classList.remove('search-flash'), 2600);
+        const input = target.querySelector && target.querySelector('input:not([type=hidden]), select');
+        if (input && el.tagName !== 'H2') input.focus({ preventScroll: true });
+      }, 350);
+    }
+
+    $('search-input').addEventListener('input', showSearch);
+    $('search-input').addEventListener('focus', showSearch);
+    $('search-input').addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') { $('search-input').value = ''; closeSearch(); }
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        const first = $('search-results').querySelector('[data-search-hit]');
+        if (first) first.click();
+      }
+    });
+    // A result is a data-goto link: the unsaved-changes guard asks first, the
+    // link handler opens the page, and this handler scrolls to the setting.
+    document.addEventListener('click', (e) => {
+      const a = e.target.closest('[data-search-hit]');
+      if (a) {
+        const hit = searchHits[Number(a.dataset.searchHit)];
+        closeSearch();
+        if (hit) goToHit(hit);
+        return;
+      }
+      if (!e.target.closest('#settings-search')) closeSearch();
+    });
+
     document.querySelectorAll('#main-nav .tab').forEach((btn) => btn.addEventListener('click', () => showTab(btn.dataset.tab)));
     document.querySelectorAll('#settings-nav .subtab, #history-nav .subtab').forEach((btn) => btn.addEventListener('click', () => showTab(btn.dataset.sub)));
 

@@ -1,5 +1,82 @@
 # Changelog
 
+## 0.40.0
+
+- Stable release of 0.39.1-dev through 0.39.16-dev.
+- **Sleeping car:** the app wakes a car that takes no power with its Start charge button (on by default for a Renault), warns when it still does not charge, and keeps the charger on when time is up (#70).
+- **Calendar:** only "doel: 80", "goal: 80" or "target: 80" makes an event a trip with Events with a target (#71); keywords count as whole words, with options for only events with a place and skip words (#67).
+- **Trip estimates in winter** no longer count the cold twice or use an indoor sensor (#73); later days in Looking ahead start at the expected level (#72).
+- **New:** the route to the next trip on your phone (#66), a search field for settings (#68), Looking ahead for 24 hours (#52) and checks on the price forecast (#27).
+- Security update of the `ws` library (#74); the Home Assistant Core check runs on 2026.12.3 (#69).
+
+## 0.39.16
+
+- **The charger stays on when a car that takes no power runs out of time.** After 10 minutes without power, Ready Guard said "The car is not charging" but also stopped protecting the departure. In an expensive hour the charger was then turned off just before you had to leave, and the two tries to wake the car started over. Now, once the latest safe start has passed, the charger stays on, and "The car is not charging" is the message you get. (#70)
+- **Trip log:** a found outside temperature sensor that has no value for a while (after a restart, or when the car's cloud is away) is kept. Before, the log dropped it and read the whole history again, and the learned cold was gone in the meantime. (#73)
+- **Looking ahead:** on days after the known prices, a car that is home only briefly between two trips now leaves with what can be charged in that time, not always with the full target. Only the estimate changed. (#72)
+- Security update of the `ws` library (8.23.0), used for the connection with Home Assistant. (#74)
+- Tests: the real Home Assistant Core check now runs on 2026.12.3 (and still on 2026.4.2, the oldest). (#69)
+
+## 0.39.15
+
+- Tests: the check for later days in Looking ahead now runs with prices for today and tomorrow only, so those days really have no known prices. No change for you. (#72)
+
+## 0.39.14
+
+- **Trip estimates in winter are no longer too high.** Two things together made a daily work trip look much more expensive than it is. 1) The trip log could take an indoor sensor as the outside temperature, for example the "ambient" sensor of a heater in the hallway (38 °C on a freezing day), so the cold was never learned. Now a sensor with "outside", "outdoor" or "buiten" in its name comes first, and a sensor with an indoor word (room, kamer, hall, gang, heater, radiator, …) is never used; when the temperature sensor changes, the log reads the history again. 2) Until the cold is learned, the extra per degree was added on top of a use that was already learned from cold drives, so the cold counted twice. Now only the difference with the temperature of your latest drives counts. Looking ahead now also shows the cold part of a trip. Check Activity › Trips: the outside temperature under the totals should be a real outdoor sensor; choose one under Settings › Vehicle if not. (#73)
+
+## 0.39.13
+
+- **Looking ahead: later days start at the target again.** On days after the last known price, the list showed "to 80% (prices not known yet)" after a trip, but the next day still started at the level the car came back with (7 %, 0 %, then below zero). Now these days count on that expected charging, as the line says: the next day leaves at the target. Only the estimate on later days changed; the planned charging itself did not. (#72)
+
+## 0.39.12
+
+- **Calendar: only a real target makes an event a trip.** With **Events with a target**, an event now counts only with "doel: 80", "goal: 80" or "target: 80" (also with `=`) in the title or description. Before, a meeting text with "50%" or "soc 80" could count too. "goal: 80" is new and works everywhere, like "target: 80". Tip: use this mode when your calendar also has meetings with a location, so a meeting is no longer planned as a drive. (#71)
+
+## 0.39.11
+
+- Wake the car: the setting can be set back to its default (on for a Renault) by the tests; the settings test now checks the default after other tests changed it. No change for you. (#70)
+
+## 0.39.10
+
+- **A sleeping car is woken up, and you hear about it when it does not charge.** A car that sleeps (Renault) did not see a raised charge limit at night and asked for no power although the charger was on; the app only logged it, and the car left with 80 % instead of the 100 % in the calendar. Now, when the app wants to charge and no power flows for 2 minutes, it presses the car's own **Start charge** button to wake it (one retry after 15 minutes). New option **Wake the car when it takes no power** in Settings › Rules, on by default for a Renault. After 10 minutes without power Ready Guard shows **The car is not charging** and sends that as a notification right away. (#70)
+
+## 0.39.9
+
+- Tests: the real Home Assistant Core check now runs on 2026.11.2 (and still on 2026.4.2, the oldest), and the fake Home Assistant reports 2026.11.2. The app itself did not change. (#69)
+
+## 0.39.8
+
+- **Price forecast checks.** The app checks the forecast sensor before it uses it: when it was last updated (a forecast older than 48 hours, adjustable, is not used and Home warns), that it has a list of prices, its unit and how far it reaches. Test on Settings › Prices shows all of this. DOCS has a recipe for a forecast sensor from a provider's API with Home Assistant's RESTful integration. (#27)
+
+## 0.39.7
+
+- **Looking ahead: 24 hours.** A new button next to 7, 14 and 30 days on Home shows only until this time tomorrow: will the car charge tonight, and is it ready for tomorrow's trip. 7 days stays the default and older choices keep working. Plan then shows 7 days. (#52)
+
+## 0.39.6
+
+- Settings search: the result list takes its background only from the theme (no fixed fallback colour), so the theme check passes again. (#68)
+
+## 0.39.5
+
+- **Settings search:** the list of results is now solid and lies above the page tabs. With a dark Home Assistant theme the page showed through it, so the results were hard to read. (#68)
+
+## 0.39.4
+
+- **Search the settings:** a search field on Plan and on every Settings page. Type a word and the matching settings show up with where they are (for example "Plan › Calendar › Only events with a place"); it also searches the explanations, and a few Dutch words find the English settings ("agenda", "accu", "laadpaal"). A click opens the page, scrolls to the setting and lights it up. Only the display: the search changes nothing. (#68)
+
+## 0.39.3
+
+- **Calendar: reminders are no longer trips.** The keyword now counts only as a whole word: `EV` matches "EV to Rivertown", not "leveller". **Keywords** can be more words with a comma between them (`EV, trip`): an event with one of them is a trip. Two new options under Plan › Departures › Calendar, off by default: **Only events with a place** (an event without a location is not a trip, unless its title is a known place or a trip home, or it has a target or "precondition:") and **Skip events with these words** (an event with one of them is never a trip). Before, with "Every event with a time", a reminder without a place could start charging right away at an expensive price. (#67)
+
+## 0.39.2
+
+- **Route to the next trip on your phone** (Settings › Rules, off by default): a set number of minutes before a calendar trip with a location leaves (default 30), the app sends one notification. A tap opens the route in Google Maps; a car with Google built-in (for example openR Link) can get it from there with "Send to car". Not for a trip home or a trip without a location; once per trip, also after a restart. Other notify actions get the link in the text. Only a message: nothing is sent to the car or charger. The message is "Route to the next trip" under **Car** in Settings › Notifications. (#66)
+
+## 0.39.1
+
+- Released 0.39.0 on main. Dev continues as 0.39.1-dev; the documentation check stops at the stable release heading below.
+
 ## 0.39.0
 
 - Stable release of 0.38.1-dev through 0.38.10-dev.
