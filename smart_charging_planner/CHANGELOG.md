@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.40.2-dev
+
+- **Activity › Log:** every line now shows the date (for example "Sun 20 Dec") above the time. Before, it showed only the weekday, so lines of different weeks looked the same.
+
 ## 0.40.1-dev
 
 - Released 0.40.0 on main. Dev continues as 0.40.1-dev; the documentation check stops at the stable release heading below. The release notes of earlier versions are now on dev too.

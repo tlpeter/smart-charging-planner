@@ -30,7 +30,7 @@ The app is split in two: what you **use** day to day, and **settings** you set o
 - **Look** (#63): the app uses the theme that is active in Home Assistant, for each user their own: the default theme or a custom theme, light or dark (as Home Assistant shows it, not as the phone or computer is set). Colours, cards and the font come from the theme; a theme change shows right away. Solar and battery use the theme's energy colours; the battery bar goes from the theme's error colour (empty) through its warning colour to its success colour (full). There is nothing to set. When the Home Assistant page cannot be read (for example when the app is opened in its own browser tab), the app uses Home Assistant's default theme, light or dark as the browser prefers.
 - **Ready Guard**: whether the car will be ready in time, and the latest safe start. See below.
 - **Plan**: when the car must be ready and how full, from a weekly schedule, a Home Assistant helper, a calendar, or a one-off departure; adding trips to your calendar.
-- **Activity**: **Savings** per charging session in the last 30 days, and the **Log** of what the app wanted and every command it sent.
+- **Activity**: **Savings** per charging session in the last 30 days, and the **Log** of what the app wanted and every command it sent, with date and time.
 
 **⚙ Settings**
 

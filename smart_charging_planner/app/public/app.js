@@ -3308,6 +3308,11 @@ function durationText(minutes) {
         const d = await api('GET', 'api/control');
         fillControlForm(d);
         const t = (ms) => new Intl.DateTimeFormat('en-GB', { timeZone: d.time_zone, weekday: 'short', hour: '2-digit', minute: '2-digit' }).format(new Date(ms));
+        // The log goes back weeks: the date above the time, not only the weekday.
+        const logTime = (ms) => {
+          const f = (opts) => esc(new Intl.DateTimeFormat('en-GB', { timeZone: d.time_zone, ...opts }).format(new Date(ms)));
+          return `<span style="white-space:nowrap;padding-right:10px">${f({ weekday: 'short', day: 'numeric', month: 'short' })}</span><br>${f({ hour: '2-digit', minute: '2-digit' })}`;
+        };
         const n = d.now;
         if (!n) {
           box.innerHTML = '<div class="card"><h2>Control</h2><p class="muted">Set up a charger and a plan first. The dry run starts with the next refresh.</p></div>';
@@ -3343,7 +3348,7 @@ function durationText(minutes) {
             ${d.log.length ? `<table class="periods">
               <tr><th>Time</th><th>The app wanted</th><th>Charger was</th></tr>
               ${d.log.map((e) => `<tr>
-                <td>${esc(t(e.time))}</td>
+                <td>${logTime(e.time)}</td>
                 <td>${e.manual || (e.live && (e.sent || e.error)) ? `<strong>${e.sent ? 'SENT' : 'Not sent'}</strong> · ` : ''}${esc(wantText(e))}<div class="src">${esc(e.reason)}</div>${e.commands.map((c) => `<div class="src">${esc(c.what)}${e.manual || e.sent ? `: ${esc(c.service)}` : ''}</div>`).join('')}${e.error ? `<div class="src differ">${esc(e.error)}</div>` : ''}</td>
                 <td>${esc(actualText(e))}<div class="small ${e.agrees ? 'agree' : 'differ'}">${e.agrees ? 'same' : 'different'}</div></td>
               </tr>`).join('')}

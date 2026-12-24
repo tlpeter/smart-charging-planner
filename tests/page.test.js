@@ -55,6 +55,19 @@ check('the days in Looking ahead, Plan details, the plan table and the next days
   assert.match(src, /<details\$\{keep\('dep-next-days'\)\}>/);
 });
 
+check('Activity › Log: every line shows the date and the time, in the time zone of Home Assistant', () => {
+  const start = src.indexOf('        const logTime = (ms) => {');
+  const end = src.indexOf('        };', start) + 10;
+  assert.ok(start > 0, 'logTime not found');
+  const ctx = vm.createContext({ esc: String, d: { time_zone: 'Europe/Amsterdam' }, Intl, Date });
+  vm.runInContext(src.slice(start, end) + '\nthis.logTime = logTime;', ctx);
+  const text = (iso) => ctx.logTime(Date.parse(iso)).replace(/<br>/g, ' ').replace(/<[^>]+>/g, '').replace(/,/g, '');
+  assert.equal(text('2026-12-20T11:54:00Z'), 'Sun 20 Dec 12:54');
+  assert.equal(text('2026-12-20T23:30:00Z'), 'Mon 21 Dec 00:30'); // the local day
+  assert.notEqual(text('2026-12-13T11:54:00Z'), text('2026-12-20T11:54:00Z')); // same weekday, another week
+  assert.match(src, /<td>\$\{logTime\(e\.time\)\}<\/td>/);
+});
+
 check('the route map (#47): the zoom fits every point, the tiles cover the map, the route line is decoded; nothing is drawn while the map is closed', () => {
   const start = src.indexOf('    function decodeLine(str) {');
   const end = src.indexOf('    function renderMap(el) {');
