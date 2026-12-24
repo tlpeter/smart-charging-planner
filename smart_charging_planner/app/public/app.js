@@ -829,6 +829,7 @@ function durationText(minutes) {
       forecast_error: 'The price forecast could not be read; the plan uses the real prices only.',
       solar_only: 'Solar only: the plan only uses the expected solar surplus, nothing from the grid. Charge now, the minimum battery level and preconditioning still work. Change this under Quick choices.',
       solar_forecast_error: 'The solar forecast could not be read; the plan counts on no sun. Charging on surplus still works.',
+      guest: 'Guest charging is on: no plan is shown until the guest has unplugged.',
       charge_on: 'Charge now is on: the charger charges until you press Stop or the car is unplugged. No plan is shown meanwhile.',
       below_minimum: 'The battery is below your minimum (Settings › Rules): that part is charged right away (purple), the rest as planned.',
       minimum_not_reached: 'The minimum cannot be reached before the departure in between with the known prices and time. The plan charges as much as fits.',
@@ -1475,7 +1476,8 @@ function durationText(minutes) {
       const p = d.plan;
       const periodsList = p.periods.map((x) => `${dayHm(x.start)}–${hm(x.end)}`).join(', ');
       let headline;
-      if (p.notes.includes('charge_on')) headline = 'Charge now is on, until you press Stop or unplug';
+      if (p.notes.includes('guest')) headline = 'Guest charging is on, until the car is unplugged or you press Stop';
+      else if (p.notes.includes('charge_on')) headline = 'Charge now is on, until you press Stop or unplug';
       else if (p.notes.includes('enter_soc')) headline = 'Enter the battery level to get a plan';
       else if (p.notes.includes('fixed_waiting')) headline = 'Waiting for the car to be plugged in';
       else if (p.notes.includes('already_at_target')) headline = 'No charging scheduled';
@@ -2020,6 +2022,11 @@ function durationText(minutes) {
             <div style="margin-top:8px"><button class="secondary" type="button" id="boost-on" style="width:100%">Just turn it on</button><p class="muted small" style="margin:6px 0 0">No goal, no cheap hours, no car data (also for a visitor's car): charges until you press Stop or the car is unplugged.</p></div>
             <div id="boost-check">${boostMessage}</div>
           </div>
+          <div class="qsec action-tile">
+            <div class="qhead">${shape('car', 'amber', true)}<div><strong>Guest charging</strong><div class="muted small">For someone else's car on their own charge card. No plan: charging starts as soon as the charger accepts the card.</div></div></div>
+            <button class="secondary" type="button" id="boost-guest" style="width:100%">Let a guest charge</button>
+            <div id="guest-check"></div>
+          </div>
           ${canMin ? `
           <div class="qsec action-tile">
             <div class="qhead">${shape('battery', 'purple', true)}<div><strong>Quick minimum</strong><div class="muted small">Charge immediately to this level, then resume the plan.</div></div></div>
@@ -2319,6 +2326,16 @@ function durationText(minutes) {
 
     function boostHtml(d) {
       const b = d.boost;
+      if (b && b.mode === 'guest') {
+        return `
+        <div class="card">
+          <h2>${shape('car', 'amber', true)} Guest charging is on</h2>
+          <p>Started at ${esc(hm(b.started))}. Plug in the car and use the guest's own charge card. Charging starts as soon as the charger accepts the card.</p>
+          ${sendHtml(b.send, 'Start')}
+          <p class="muted small">Ends when the guest unplugs, when you press Stop, or when no car is plugged in within 4 hours. Then your own plan takes over again. Your own car's charge limit and trips are left alone.${d.control_allowed ? '' : ' Allow control is off: nothing is sent to the charger.'}</p>
+          <button class="secondary" id="boost-stop">Stop guest charging</button>
+        </div>`;
+      }
       if (b) {
         return `
         <div class="card">
@@ -2387,7 +2404,7 @@ function durationText(minutes) {
         stop.disabled = true;
         stop.textContent = 'Stopping…';
         const r = await api('DELETE', 'api/boost');
-        boostMessage = `<p class="muted small">Charge now stopped.${r.next ? ` The plan takes over: ${esc(wantText(r.next).toLowerCase())} (${esc(r.next.reason)}).` : ''}</p>${sendHtml(r.send, r.send && r.send.command && r.send.command.what === 'start charging' ? 'Start' : 'Pause')}`;
+        boostMessage = `<p class="muted small">${lastPlan && lastPlan.boost && lastPlan.boost.mode === 'guest' ? 'Guest charging' : 'Charge now'} stopped.${r.next ? ` The plan takes over: ${esc(wantText(r.next).toLowerCase())} (${esc(r.next.reason)}).` : ''}</p>${sendHtml(r.send, r.send && r.send.command && r.send.command.what === 'start charging' ? 'Start' : 'Pause')}`;
         await loadOverview();
         setTimeout(() => { boostMessage = ''; }, 60000);
       };
@@ -2405,6 +2422,17 @@ function durationText(minutes) {
           $('boost-check').innerHTML = `<div class="error">${esc(err.message)}</div>`;
           on.disabled = false;
           on.textContent = 'Just turn it on';
+        }
+      };
+      const guest = $('boost-guest');
+      if (guest) guest.onclick = async () => {
+        guest.disabled = true;
+        try {
+          await api('POST', 'api/boost', { mode: 'guest' });
+          await loadOverview();
+        } catch (err) {
+          $('guest-check').innerHTML = `<div class="error">${esc(err.message)}</div>`;
+          guest.disabled = false;
         }
       };
       const f = $('boost-form');

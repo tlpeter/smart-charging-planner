@@ -71,7 +71,7 @@ function facts(d, n, fmt) {
   }
   const r = d.reliability;
   if (r && r.protect) add('Ready Guard', r.reason || r.message || 'charging now to be ready in time');
-  if (d.boost) add('Charge now', 'on, started by you');
+  if (d.boost) add(d.boost.mode === 'guest' ? 'Guest charging' : 'Charge now', 'on, started by you');
   if (n.restart && n.restart.at && (n.at || Date.now()) - n.restart.at < 6 * 3600000) {
     add('Restart of the car', `charge limit set to ${pct(n.restart.to)} and back to ${pct(n.restart.from)} at ${fmt.dayHm(n.restart.at)}, because it took no power`);
   }
@@ -109,6 +109,11 @@ function chargeStateOnly(d, n, fmt) {
   const offline = n.status === 'unavailable' || n.status === 'unknown' || ['status_grace', 'status_invalid'].includes(n.code);
   const carUnknown = v.car_data && v.car_data.ok === false;
 
+  const guest = !!d.boost && d.boost.mode === 'guest';
+  const visitor = guest || (!!d.boost && d.boost.mode === 'on');
+  if (guest && n.plugged === false) {
+    return st('guest_wait', 'amber', 'clock', 'Guest charging · waiting for the car', 'Plug in the car and use the guest\'s charge card. Charging starts when the charger accepts the card.');
+  }
   if (n.plugged === false) {
     // Where the car is (#46): the car's location, a person or the calendar.
     const place = p.place || null;
@@ -160,8 +165,8 @@ function chargeStateOnly(d, n, fmt) {
     if (b) {
       if (b.mode === 'soc' && num(b.value) != null) goal = num(b.value);
       if (b.end) until = b.end;
-      why = b.minimum ? 'Quick minimum' : b.mode === 'on' ? 'Charge now: on until you press Stop or unplug' : 'Charge now';
-      if (b.mode === 'on') { goal = null; until = null; }
+      why = b.minimum ? 'Quick minimum' : guest ? 'Guest charging: until the car is unplugged or you press Stop' : b.mode === 'on' ? 'Charge now: on until you press Stop or unplug' : 'Charge now';
+      if (visitor) { goal = null; until = null; }
     } else if (forMinimum && minPlan && num(minPlan.soc) != null) {
       goal = num(minPlan.soc);
       if (minBlocks.length) until = minBlocks[minBlocks.length - 1].end;
@@ -172,14 +177,17 @@ function chargeStateOnly(d, n, fmt) {
       until = currentSessionEnd(blocks, at, care.window_start);
       why = 'Battery care: the rest in the planned session';
     }
-    const lvl = soc != null && goal != null ? `${soc}% → ${goal}%` : b && b.mode === 'on' ? null : level;
+    const lvl = soc != null && goal != null ? `${soc}% → ${goal}%` : visitor ? null : level;
     const title = n.code === 'ready_guard' ? 'Ready Guard charging'
       : n.code === 'solar' ? 'Charging on solar'
         : forMinimum && !b ? 'Charging to your minimum'
           : 'Charging now';
     return st('charging', 'red', 'bolt', title, join([kw, lvl, until ? `ready around ${fmt.dayHm(until)}` : null, why, n.code === 'ready_guard' ? 'to be ready in time' : null]));
   }
-  if (limitLow && soc != null && soc >= limitLow.value) {
+  if (n.code === 'guest_wait') {
+    return st('guest_wait', 'amber', 'clock', 'Guest charging · waiting for the charge card', 'Hold the guest\'s charge card at the charger. Charging starts when the charger accepts it.');
+  }
+  if (!visitor && limitLow && soc != null && soc >= limitLow.value) {
     return st('car_limit', 'orange', 'alert', `Not charging: the car's charge limit is ${limitLow.value}%`, r.message || `The car stops at ${limitLow.value}%, but ${limitLow.wanted}% is wanted. Raise it in the car.`);
   }
   // Battery care: the car stays at the care level (e.g. 80 %) until the last
@@ -205,7 +213,7 @@ function chargeStateOnly(d, n, fmt) {
   if (n.want === 'charge' && sw && sw.on && onFor > 60000 && !((num(n.power_w) || 0) > 500)) {
     const m = meaning(n.status);
     return st('no_power', 'orange', 'alert', 'The charger is on, but the car takes no power',
-      join([n.status ? `Charger: ${n.status}${m ? ` (${m})` : ''}` : null, sw.since ? `on since ${fmt.dayHm(sw.since)}` : null, level, n.reason]));
+      join([n.status ? `Charger: ${n.status}${m ? ` (${m})` : ''}` : null, sw.since ? `on since ${fmt.dayHm(sw.since)}` : null, visitor ? null : level, n.reason]));
   }
   if (n.want === 'charge') {
     return st('starting', 'amber', 'bolt', 'Starting to charge', 'The app turned the charger on; the car should start within a minute.');

@@ -69,6 +69,16 @@ check('Charge now to a level: that level and its own end time', () => {
   assert.match(on.detail, /^9\.0 kW · Charge now: on until you press Stop or unplug$/);
 });
 
+check('Guest charging: waits for the car, then for the card, then charges; never your own car\'s level or limit', () => {
+  const d = plan({ boost: { active: true, mode: 'guest', value: null }, plan: { blocks: [], notes: ['guest'] }, car_limit: { value: 80 }, reliability: { car_limit: { value: 80, wanted: 100 } } });
+  assert.match(S(d, n({ plugged: false, want: 'none', code: 'unplugged' })).title, /waiting for the car/);
+  const card = S(d, n({ want: 'leave', code: 'guest_wait', status: 'awaiting_authorization' }));
+  assert.equal(card.state, 'guest_wait');
+  assert.match(card.title, /waiting for the charge card/);
+  assert.match(S(d, n({ charging: true, power_w: 9000, want: 'charge', code: 'boost' })).detail, /^9\.0 kW · Guest charging: until/);
+  assert.equal(S(d, n({ want: 'charge', code: 'boost' })).state, 'starting'); // not "the car's limit is 80%"
+});
+
 check('Battery care: at the care level before the last hours, the status says when charging really starts (also when the charger is on)', () => {
   const d = plan({
     vehicle: { soc: 81, car_data: { ok: true } },

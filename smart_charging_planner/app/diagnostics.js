@@ -28,7 +28,7 @@ advice_only action_needed at_risk not_achievable on_track no_goal
 fixed action attribute single day_night all_in market_excl_vat market_incl_vat osm custom offline
 import_positive export_positive charge_positive discharge_positive never always solar_only range smart car battery
 energy sensor app equalizer plan solar plan_solar target soc kwh session_kwh manual_soc
-planned boost below_minimum preheat ready_guard at_target current_limit shared_wait solar_wait control_wait
+planned boost below_minimum preheat ready_guard at_target current_limit shared_wait solar_wait control_wait guest guest_wait
 battery_plan battery_min battery_max battery_soc_unknown battery_min_unsupported battery_max_unsupported battery_auto battery_charge battery_discharge battery_hold battery_no_discharge battery_restored
 calendar_cached calendar_error missing_data no_departure uses_forecast forecast_error enter_soc already_at_target car_limit
 sensor switch select number button entity status log service device config_entry

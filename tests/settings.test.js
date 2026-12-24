@@ -126,6 +126,7 @@ async function startApp(options = {}) {
       SCP_OCM_GAP_MS: '50',
       SCP_PRECONDITION_MS: '500',
       SCP_ROUTE_MS: '500',
+      SCP_GUEST_MS: '300',
       SCP_WEATHER_KEEP_MS: '200',
       SCP_TRIPLOG_DELAY_MS: '300',
       SCP_TRIPLOG_MS: '1000',
@@ -1371,6 +1372,57 @@ async function run() {
     world.plugged = true;
   });
 
+  await test('J10b', 'Guest charging: chosen before the car is plugged in; nothing is sent until the charge card is accepted, then it starts by itself; your car\'s limit is not touched; ends when the guest unplugs', async () => {
+    const soc0 = world.soc;
+    const until = async (what, fn) => { for (let i = 0; i < 40; i++) { if (await fn()) return; await sleep(150); } throw new Error(`timeout: ${what}`); };
+    const now = async () => (await ok('GET', 'api/control')).now;
+    const card = CH.platform === 'easee'; // the only one in the fake with a "waits for the card" status
+    try {
+      world.charging = false;
+      world.plugged = false;
+      await ok('POST', 'api/control/settings', rules({ min_soc_enabled: true, min_soc: 20 }));
+      await plan();
+      const n0 = world.calls.length;
+      const starts = () => callsSince(n0).filter((c) => CH.isStart(c)).length;
+      const r = await ok('POST', 'api/boost', { mode: 'guest' });
+      assert(!r.send, 'a start was sent without a car');
+      world.car1Plug = true; // your own car is plugged in somewhere else,
+      world.soc = 10; // below its minimum: must not start the guest's session
+      assert((await plan()).boost.mode === 'guest', 'not waiting for the car');
+      await sleep(700);
+      assert(starts() === 0, `a start was sent without a car: ${(await now()).code}`);
+      if (card) {
+        world.awaitingCard = true;
+        world.plugged = true;
+        await until('waiting for the card', async () => (await now()).code === 'guest_wait');
+        await sleep(700);
+        assert(starts() === 0, 'a start was sent before the card was accepted');
+        world.awaitingCard = false;
+      } else world.plugged = true;
+      await until('charging after the card', async () => world.charging === true);
+      assert(starts() === 1, `${starts()} starts`);
+      const n = await now();
+      assert(n.code === 'boost' && /Guest/.test(n.reason), `${n.code} ${n.reason}`);
+      assert(!callsSince(n0).some((c) => c.domain === 'number' && /limit|target|soc/.test(c.target && c.target.entity_id)), 'car limit sent');
+      world.soc = soc0; // no warnings about your own car after this test
+      await ok('POST', 'api/control/settings', rules());
+      world.charging = false;
+      world.plugged = false;
+      const p = await plan();
+      const q = p.boost ? await plan() : p;
+      assert(!q.boost, 'guest charging did not end on unplug');
+      return card ? 'waited for the car and the card, one start, ended on unplug' : 'waited for the car, one start, ended on unplug';
+    } finally {
+      world.awaitingCard = false;
+      delete world.car1Plug;
+      world.plugged = true;
+      world.charging = false;
+      world.soc = soc0;
+      await api('DELETE', 'api/boost').catch(() => {});
+      await ok('POST', 'api/control/settings', rules());
+      await plan();
+    }
+  });
   await test('J11', 'A recipient with "Charging started" and "Charging paused" off: start is not notified; other messages still are', async () => {
     await ok('POST', 'api/notify', { recipients: [{ name: 'Alex', service: 'notify.mobile_app_pixel_8', off: ['charging_started', 'charging_paused'] }] });
     world.soc = 20;

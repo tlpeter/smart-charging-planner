@@ -286,6 +286,17 @@ check('Battery Care refill never delays explicit Charge now or Ready Guard', () 
   assert.equal(controller.decide({ ...careCtx, plan: { ...carePlan, departure: { time: now + 0.5 * H } }, rules: { ...careCtx.rules, force_minutes: 60 } }).code, 'force_window');
   assert.equal(controller.decide({ ...careCtx, solar: { mode: 'plan_solar', charge: true, amps: 6 } }).code, 'solar');
 });
+check('Guest charging: no start before the charge card is accepted, also below your own car\'s minimum; then right away', () => {
+  const rules = { ...careCtx.rules, min_soc_enabled: true, min_soc: 80 };
+  const at = (status, more = {}) => controller.decide({ ...careCtx, rules, boostActive: true, guest: true, actual: { ...careCtx.actual, plugged: true, charging: false, status }, ...more });
+  for (const s of ['awaiting_authorization', 'Authorizing', 'de_authorizing', 'pending_approval']) {
+    assert.equal(at(s).code, 'guest_wait', s);
+    assert.equal(at(s).want, 'leave', s);
+  }
+  for (const s of ['awaiting_start', 'ready_to_charge', 'Authorized', 'connected_requesting']) assert.equal(at(s).want, 'charge', s);
+  assert.equal(at('awaiting_start', { paused: { reason: 'Paused by you' } }).code, 'paused_by_you');
+  assert.equal(at('awaiting_start', { handsOff: true }).want, 'leave');
+});
 check('Pause until (#33) wins over the minimum, Ready Guard and preconditioning; Hand back control sends nothing', () => {
   const paused = { reason: 'Paused by you until you resume' };
   const min = controller.decide({ ...careCtx, paused, rules: { ...careCtx.rules, min_soc_enabled: true, min_soc: 80 } });

@@ -15,6 +15,13 @@ const mode = require('../smart_charging_planner/app/mode');
 const pause = require('../smart_charging_planner/app/pause');
 const topup = require('../smart_charging_planner/app/topup');
 
+// Guest charging: waits for the car, survives an unclear status, ends on unplug or after 4 hours.
+boost.start({ mode: 'guest' }, 1000);
+if (boost.guestCheck({ plugged: false }, 2000) !== null) throw new Error('guest: ended while waiting for the car');
+if (!boost.guestCheck({ plugged: false }, 1000 + boost.GUEST_WAIT_MS)) throw new Error('guest: does not end without a car');
+if (boost.guestCheck({ plugged: true }, 3000) !== null) throw new Error('guest: ended while plugged in');
+if (boost.guestCheck({ plugged: false, status_invalid: true }, 4000) !== null) throw new Error('guest: ended on an unclear status');
+if (!boost.guestCheck({ plugged: false }, 5000)) throw new Error('guest: does not end on unplug');
 boost.start({ mode: 'soc', value: 70 }, 1000);
 cardata.remember('sensor.car_soc', 42, 1000);
 chargefor.set({ day: 'tomorrow', until: Date.now() + 3600000, soc: 80, min_soc: 30 }, 1000);

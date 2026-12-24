@@ -297,6 +297,9 @@ notifier.setVehicleContext(() => {
 // a public charger.
 function plugView(s, vehicle, charger) {
   if (!vehicle) return null;
+  // Guest charging: your own car may be plugged in somewhere else.
+  const b = boost.current();
+  if (b && b.mode === 'guest' && charger && charger.status_entity) return { ...vehicle, plugged_entity: null };
   if (cars(s).length > 1 && charger && charger.status_entity) return { ...vehicle, plugged_entity: null };
   return vehicle;
 }
@@ -1635,8 +1638,10 @@ const routes = {
     // "Charge now": replaces the plan with charging right away.
     let activePlan = plan;
     let boostInfo = null;
-    const b = boost.current();
-    if (b && actualNow.plugged === false) boost.stop('car unplugged'); // nothing to stop: the car is gone
+    let b = boost.current();
+    const guestEnd = boost.guestCheck(actualNow, now);
+    if (guestEnd) { boost.stop(guestEnd); b = null; }
+    if (b && b.mode !== 'guest' && actualNow.plugged === false) boost.stop('car unplugged'); // nothing to stop: the car is gone
     else if (b) {
       let kwh = null;
       let boostError = null;
@@ -1662,10 +1667,10 @@ const routes = {
             activePlan = { ...activePlan, blocks: activePlan.blocks.map((x) => ({ ...x, min_kwh: x.kwh })), minimum: { soc: b.value, kwh: Math.round(kwh * 10) / 10, kind: 'quick' } };
           }
           boostInfo.end = activePlan.blocks.length ? activePlan.blocks[activePlan.blocks.length - 1].end : null;
-        } else if (b.mode === 'on') {
+        } else if (boost.visitor(b)) {
           // Just turned on: no goal, so no planned blocks to show (the plan of
           // your own car would be misleading while another car may charge).
-          activePlan = { ...plan, blocks: [], planned_kwh: null, cost: null, savings: null, notes: ['charge_on'], minimum: undefined, care: undefined };
+          activePlan = { ...plan, blocks: [], planned_kwh: null, cost: null, savings: null, notes: [b.mode === 'guest' ? 'guest' : 'charge_on'], minimum: undefined, care: undefined };
         }
       }
     }
@@ -1690,7 +1695,8 @@ const routes = {
       notes: plan.notes,
       carLimit: limited ? { value: carLimit.value, wanted: wantedSoc, writable: carLimit.writable, controlAllowed: options.allow_control } : null,
       // #70: the charger is on and the app wants to charge, but the car takes no power.
-      noPowerSince: ST().wantNoPowerSince || null,
+      // Not for a visitor's car: a full guest car says nothing about yours.
+      noPowerSince: boost.visitor(boost.current()) ? null : ST().wantNoPowerSince || null,
       wakes: ST().wakes ? ST().wakes.count : 0,
     });
 
@@ -1712,7 +1718,7 @@ const routes = {
     }
     // Not while just turned on (Charge now "on"): the car on the charger may be
     // a visitor's, so plugging it in or out says nothing about your car's trips.
-    if (!(b && b.mode === 'on')) tripLearning(vehicle, actualNow.plugged, soc, carData, next, now, states);
+    if (!boost.visitor(b)) tripLearning(vehicle, actualNow.plugged, soc, carData, next, now, states);
 
     // Home battery: its own plan next to the car's.
     let batteryInfo = null;
@@ -2305,7 +2311,7 @@ async function boostNeededKwh(b, { soc, capacity, loss, normalNeeded, powerEntit
   if (b.mode === 'target') return normalNeeded;
   // "On": no goal of its own and no car data (it may be a visitor's car).
   // It ends when the car is unplugged or you stop it.
-  if (b.mode === 'on') return null;
+  if (boost.visitor(b)) return null;
   if (b.mode === 'soc') {
     const goal = carLimit && carLimit.value != null ? Math.min(b.value, carLimit.value) : b.value;
     return energyNeededKwh(soc, goal, capacity, loss);
@@ -2332,7 +2338,7 @@ function boostFromBody(body, cached, starting = false) {
   }
   if (mode === 'target' && cached.normal_plan.needed_kwh == null) throw badRequest('The plan does not know how much to charge; choose an amount in kWh instead');
   // Quick minimum on Home: Charge now to a level, shown as minimum charging.
-  return { mode, value: mode === 'target' || mode === 'on' ? null : value, ...(body.minimum === true && mode === 'soc' ? { minimum: true } : {}) };
+  return { mode, value: mode === 'target' || boost.visitor({ mode }) ? null : value, ...(body.minimum === true && mode === 'soc' ? { minimum: true } : {}) };
 }
 
 async function freshPlan() {
@@ -2455,20 +2461,30 @@ routes['POST /api/boost'] = async (req) => {
   const cached = await freshPlan();
   const b = boostFromBody(body, cached, true);
   if (pause.releasedNow()) throw badRequest('Control is handed back to you. Resume control first (Activity › Log › Who controls the devices)');
-  if (cached.plugged_now === false) throw badRequest('The car is not plugged in');
+  const guest = b.mode === 'guest'; // may be chosen before the guest plugs in
+  if (!guest && cached.plugged_now === false) throw badRequest('The car is not plugged in');
   const s = settings.load();
   const states = await ha.call({ type: 'get_states' });
-  const actual = controller.readActual({ vehicle: plugView(s, currentVehicle(s), currentCharger(s)), charger: currentCharger(s), states });
-  if (actual.plugged === false) throw badRequest('The car is not plugged in');
+  const charger = currentCharger(s);
+  if (guest && !charger) throw badRequest('Set up a charger first');
+  const view = guest && charger.status_entity ? null : plugView(s, currentVehicle(s), charger);
+  const actual = controller.readActual({ vehicle: view, charger, states });
+  if (!guest && actual.plugged === false) throw badRequest('The car is not plugged in');
   const wasCharging = actual.charging === true;
   pause.stop('Charge now started');
   boost.start(b);
   // Raise the car's limit first, so the car accepts the charge. Not for "on":
   // the car on the charger may be a visitor's, not your own car.
-  if (b.mode !== 'on') await manageCarLimit(cached, actual, states).catch((err) => ha.warn('Managing the car limit failed:', err.message));
+  if (!boost.visitor(b)) await manageCarLimit(cached, actual, states).catch((err) => ha.warn('Managing the car limit failed:', err.message));
   let send = null;
-  if (!wasCharging) {
-    send = await manualControl(true, 'Charge now started by you');
+  if (guest && !wasCharging && (actual.plugged !== true || controller.waitsForCard(actual.status))) {
+    // Nothing to send yet: the control step starts the charger when the card is accepted.
+    // A command sent or a stop by hand shortly before must not hold that start back.
+    ST().lastLiveSend = null;
+    ST().lastManual = null;
+    ha.log(`Guest charging: waiting for the ${actual.plugged === true ? 'charge card' : 'car'}`);
+  } else if (!wasCharging) {
+    send = await manualControl(true, guest ? 'Guest charging started by you' : 'Charge now started by you');
   } else {
     send = { sent: false, error: null, note: 'The charger was already charging, so nothing had to be sent', at: Date.now() };
   }
@@ -3653,7 +3669,7 @@ async function restartCar(planResult, entry, states, rules) {
   const s = settings.load();
   if (!managingCarLimit(s) || !planResult) return;
   const bc = boost.current();
-  if (bc && bc.mode === 'on') return; // possibly a visitor's car
+  if (boost.visitor(bc)) return; // possibly a visitor's car
   const since = Math.max(ST().wantNoPowerSince, entry.switch_state && entry.switch_state.since ? entry.switch_state.since : 0);
   if (now - since < RESTART_AFTER_MS) return;
   if (ST().lastRestart && now - ST().lastRestart.at < RESTART_GAP_MS) return;
@@ -3687,7 +3703,7 @@ async function wakeCar(planResult, entry, rules) {
   const now = Date.now();
   if (!planResult || !planResult.vehicle) return;
   const bc = boost.current();
-  if (bc && bc.mode === 'on') return; // possibly a visitor's car
+  if (boost.visitor(bc)) return; // possibly a visitor's car
   const s = settings.load();
   const vehicle = s.vehicles.find((x) => x.id === planResult.vehicle.id) || null;
   const button = await carStartButton(vehicle);
@@ -3722,7 +3738,7 @@ async function manageCarLimit(planResult, actual, states) {
   // Charge now "on" (just turned on): the car on the charger may be a
   // visitor's, so your own car's limit is left alone.
   const bc = boost.current();
-  if (bc && bc.mode === 'on') return;
+  if (boost.visitor(bc)) return;
   // Only the car this plan is for (more cars: the connected one), and not
   // while Home asks which car is connected.
   const vehicle = planResult.vehicle ? s.vehicles.find((x) => x.id === planResult.vehicle.id) || null : null;
@@ -4214,7 +4230,16 @@ async function decideStep(planResult, { share = null, record = true } = {}) {
   const { paused, handsOff } = pauseNow(s, charger, states);
   // Charge now on this charger: its priority when sharing the connection,
   // also when another rule (below the minimum) gives the charging reason (#35).
-  const boostActive = !!boost.current();
+  // Guest charging ends when the guest unplugs: your own plan comes back.
+  if (charger) {
+    const end = boost.guestCheck(controller.readActual({ vehicle: plugView(s, currentVehicle(s), charger), charger, states }));
+    if (end) {
+      boost.stop(end);
+      setImmediate(() => refreshPlan('guest charging ended', { fresh: true }).catch((err) => ha.warn('Refresh failed:', err.message)));
+    }
+  }
+  const boostNow = boost.current();
+  const boostActive = !!boostNow;
   ST().lastDryRun = controller.dryRun({
     plan: planResult,
     vehicle: plugView(s, currentVehicle(s), charger),
@@ -4226,6 +4251,7 @@ async function decideStep(planResult, { share = null, record = true } = {}) {
     controlAllowed: options.allow_control,
     live: options.allow_control === true,
     boostActive,
+    guest: !!boostNow && boostNow.mode === 'guest',
     solar: solarCtx,
     share,
     record,
@@ -5232,6 +5258,22 @@ function startBackgroundRefresh() {
   setInterval(() => { preconditionStep().catch(() => {}); }, Number(process.env.SCP_PRECONDITION_MS) || 60000);
   // The route to the next trip (#66): checked every minute.
   setInterval(() => { routeStep().catch(() => {}); }, Number(process.env.SCP_ROUTE_MS) || 60000);
+  // Guest charging: while it waits for the car or the card, look every few
+  // seconds, so charging starts right after the card is accepted.
+  let guestBusy = false;
+  setInterval(async () => {
+    if (guestBusy || !ha.state.connected || options.allow_control !== true) return;
+    const waiting = chargersList(settings.load()).find((c) => scope.run(c.id, () => {
+      const b = boost.current();
+      const n = ST().lastDryRun;
+      return !!b && b.mode === 'guest' && !!ST().planCache && !ST().planRunning && !!n && ['guest_wait', 'unplugged'].includes(n.code);
+    }));
+    if (!waiting) return;
+    guestBusy = true;
+    try { await scope.run(waiting.id, () => runDryRun(ST().planCache.result)); }
+    catch (err) { ha.warn('Control step failed:', err.message); }
+    finally { guestBusy = false; }
+  }, Number(process.env.SCP_GUEST_MS) || 10000);
   // With control on, check the charger every minute between plan refreshes,
   // so plugging in or the start of a planned period is followed quickly.
   if (options.allow_control === true && every > 60000) {

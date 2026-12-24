@@ -193,6 +193,13 @@ function ampsFor(powerKw, phases, maxAmps) {
 }
 
 // What the app would want right now.
+// The charger waits for a charge card or an approval: Easee
+// awaiting_authorization / de_authorizing, Alfen Authorizing, Ohme pending_approval.
+const WAITS_FOR_CARD = /awaiting_authori[sz]ation|^(de_)?authori[sz]ing$|^pending_approval$/;
+function waitsForCard(status) {
+  return !!status && WAITS_FOR_CARD.test(String(status).toLowerCase().replace(/\s+/g, '_'));
+}
+
 function decide(ctx) {
   const { plan, actual, rules, now, phases, states } = ctx;
   const p = plan && plan.plan;
@@ -230,6 +237,13 @@ function decide(ctx) {
   if (ctx.paused) return pause(ctx.paused.reason || 'Paused by you', 'paused_by_you', { clear_lock: true });
   if (maxAmps < MIN_CURRENT) return pause('The available current is below 6 A', 'current_limit', { clear_lock: true });
   if (!p) return { want: 'leave', reason: 'No plan yet', code: 'no_plan' };
+
+  // Guest charging: someone else's car on their own card. Before every rule
+  // that is about your own car. No start before the card is accepted.
+  if (ctx.guest === true) {
+    if (waitsForCard(actual.status)) return { want: 'leave', reason: 'Guest charging: waiting until the charger accepts the charge card', code: 'guest_wait', clear_lock: true };
+    return charge('Guest charging, started by you', 'boost', { clear_lock: true });
+  }
 
   // 3. Below the minimum battery level.
   const min = minimumNow(rules, states, soc, priceNow);
@@ -436,12 +450,12 @@ function releasePreheat(entries) {
 // share (more chargers, sharing.js): { pause, amps, reason } – wait for
 // another charger, or charge with less current. record = false: only decide
 // (no lock change, no log line), for the first round of sharing.
-function dryRun({ plan, vehicle, charger, states, methods, deviceId, rules, now = Date.now(), controlAllowed, live = false, boostActive, solar, share = null, record = true, preconditioning = false, paused = null, handsOff = false }) {
+function dryRun({ plan, vehicle, charger, states, methods, deviceId, rules, now = Date.now(), controlAllowed, live = false, boostActive, guest = false, solar, share = null, record = true, preconditioning = false, paused = null, handsOff = false }) {
   const r = { ...DEFAULT_RULES, ...(rules || {}) };
   const st = loadState();
   const actual = readActual({ vehicle, charger, states, now });
   const prev = loadLog().slice(-1)[0];
-  let decision = decide({ plan, actual, rules: r, now, phases: charger ? charger.phases : 3, states, lock: st.lock, boostActive, solar, prevCode: prev ? prev.code : null, preconditioning, paused, handsOff, releasePreheat: releasePreheat(loadLog()) });
+  let decision = decide({ plan, actual, rules: r, now, phases: charger ? charger.phases : 3, states, lock: st.lock, boostActive, guest, solar, prevCode: prev ? prev.code : null, preconditioning, paused, handsOff, releasePreheat: releasePreheat(loadLog()) });
   if (share && decision.want === 'charge') {
     if (share.pause) decision = { want: 'pause', code: 'shared_wait', reason: share.reason };
     else if (share.amps) decision = { ...decision, amps: share.amps, shared: true, reason: `${decision.reason} · ${share.reason}`, new_lock: null };
@@ -546,4 +560,4 @@ function minimumNow(rules, states, soc, priceNow) {
   return Number.isFinite(min) && soc < min && priceOk ? min : null;
 }
 
-module.exports = { releasePreheat, minimumNow, dryRun, recentLog, readActual, decide, commandsFor, startStopCommand, allowedFor, currentCommand, phaseCommand, logSent, clearLog, clearLock, DEFAULT_RULES };
+module.exports = { waitsForCard, releasePreheat, minimumNow, dryRun, recentLog, readActual, decide, commandsFor, startStopCommand, allowedFor, currentCommand, phaseCommand, logSent, clearLog, clearLock, DEFAULT_RULES };
