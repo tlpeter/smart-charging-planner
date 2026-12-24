@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.40.4-dev
+
+- **Fixed:** a click in the app could now and then give "Request failed (502)". The app closed a quiet connection after 5 seconds while Home Assistant could still use it for 15. The app now keeps it open longer.
+
 ## 0.40.3-dev
 
 - **New: Guest charging** (Home › Quick choices › Let a guest charge), for someone else's car on their own charge card. No cheap hours and no goal: the app waits until the car is plugged in and the charger has accepted the card, and then starts right away. Your own car's battery level, charge limit and trips are left alone. It ends when the guest unplugs, when you press Stop, or when no car is plugged in within 4 hours.

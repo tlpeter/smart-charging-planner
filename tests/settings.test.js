@@ -1423,6 +1423,26 @@ async function run() {
       await plan();
     }
   });
+  await test('J10c', 'A connection that was quiet for 7 seconds still works (Home Assistant reuses it for up to 15 s; before: now and then a 502)', async () => {
+    const http = require('http');
+    const agent = new http.Agent({ keepAlive: true, maxSockets: 1 });
+    const get = () => new Promise((resolve, reject) => {
+      const req = http.get({ host: '127.0.0.1', port: APP_PORT, path: '/api/control', agent }, (res) => {
+        const port = res.socket.localPort;
+        res.resume();
+        res.on('end', () => resolve({ status: res.statusCode, port }));
+      });
+      req.on('error', reject);
+    });
+    try {
+      const a = await get();
+      await sleep(7000);
+      const b = await get();
+      assert(a.status === 200 && b.status === 200, `${a.status}/${b.status}`);
+      assert(a.port === b.port, 'the app closed the quiet connection');
+      return 'same connection used again';
+    } finally { agent.destroy(); }
+  });
   await test('J11', 'A recipient with "Charging started" and "Charging paused" off: start is not notified; other messages still are', async () => {
     await ok('POST', 'api/notify', { recipients: [{ name: 'Alex', service: 'notify.mobile_app_pixel_8', off: ['charging_started', 'charging_paused'] }] });
     world.soc = 20;

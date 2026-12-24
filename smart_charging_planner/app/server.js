@@ -5548,6 +5548,10 @@ const server = http.createServer(async (req, res) => {
   res.end('Not found');
 });
 
+// Home Assistant (ingress) reuses a quiet connection for up to 15 seconds, but
+// Node closes it after 5. A click in between could give "502 Bad Gateway".
+server.keepAliveTimeout = 75000;
+server.headersTimeout = 80000;
 server.listen(PORT, () => {
   ha.log(`Smart Charging Planner ${APP_VERSION} listening on port ${PORT}`);
   ha.onConnect(startBackgroundRefresh);

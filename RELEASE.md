@@ -51,11 +51,11 @@ Use the regression fixtures for fault injection; do not create hazardous real-wo
 - Keep dev's own files/names while recording the main merge in its history, as described in AGENTS.md.
 - Release notes state the fixed issues, validation evidence, upgrade/recovery notes and known limitations. They are written as `release-notes/vX.Y.Z.md` in the release commit on main; after green tests on main the Release workflow creates the tag `vX.Y.Z` and the GitHub release with the zip, and closes the milestone `X.Y.Z` (AGENTS.md › GitHub releases).
 
-## Current candidate: 0.40.3-dev
+## Current candidate: 0.40.4-dev
 
 Stable main is 0.40.0 (release v0.40.0: #27, #52, #66, #67, #68, #69, #70, #71, #72, #73, #74). Earlier: 0.39.0 (#57, #58, #59, #60, #61, #62, #63, #64, #65), 0.38.0 (#25, #33, #39, #55, #56), 0.36.0 (#28, #29, #40, #46, #47, #48, #49, #50, #51, #54), 0.35.0 (#26, #31, #37, #41, #42, #43, #44, #45), 0.34.0 (#4, #16, #17, #35) and 0.33.0.
 
-Scope on dev since 0.40.0: guest charging and the date in Activity › Log (no issues). Home check: open Activity › Log and compare the dates, also on a phone. Guest charging: choose Let a guest charge before plugging in, use another charge card, and check that charging starts after the card and that your own plan is back after unplugging.
+Scope on dev since 0.40.0: guest charging, the date in Activity › Log and the occasional 502 on a click (no issues). Home check: open Activity › Log and compare the dates, also on a phone. Guest charging: choose Let a guest charge before plugging in, use another charge card, and check that charging starts after the card and that your own plan is back after unplugging.
 
 Home checks still open from 0.40.0 (no result recorded here): #27, #52, #66, #67, #68, #70, #71, #72 and #73. From 0.39.0 and 0.38.0 (released before the owner's home check): #57–#65, and #55, #33, #25, #39 and #56. The steps are in those issues.
 
